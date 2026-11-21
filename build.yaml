@@ -1,0 +1,9 @@
+targets:
+  $default:
+    builders:
+      drift_dev:
+        options:
+          # Raw SQL in database.dart and data_management.dart (durations,
+          # clean-up cut-offs) assumes DateTimes are stored as Unix seconds.
+          # Changing this would silently break those queries.
+          store_date_time_values_as_text: false
