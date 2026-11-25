@@ -29,6 +29,15 @@ class Tasks extends Table {
 
   /// Repeat the reminder every N minutes until the start; null = once.
   IntColumn get remindEvery => integer().nullable()();
+
+  /// Planned for a day, with no start time. [plannedStart] is then local
+  /// midnight of that day and [plannedEnd] is null.
+  BoolColumn get plannedAllDay => boolean().withDefault(const Constant(false))();
+
+  /// All-day tasks: remind at this time of day (minutes after local
+  /// midnight, e.g. 360 = 6:00 AM) on the planned day; null = no reminder.
+  /// Timed tasks use [remindBefore] instead.
+  IntColumn get remindAtMinute => integer().nullable()();
 }
 
 /// Total time per app per day. Clean-up replaces old [AppUsageSegments]
@@ -80,12 +89,25 @@ class Settings extends Table {
 
 /// When a task is planned and how to remind about it.
 class TaskSchedule {
-  const TaskSchedule({this.start, this.end, this.remindBefore, this.remindEvery});
+  const TaskSchedule({
+    this.start,
+    this.end,
+    this.remindBefore,
+    this.remindEvery,
+    this.allDay = false,
+    this.remindAtMinute,
+  });
 
   final DateTime? start;
   final DateTime? end;
   final int? remindBefore;
   final int? remindEvery;
+
+  /// Date only, no start time (see [Tasks.plannedAllDay]).
+  final bool allDay;
+
+  /// All-day only: reminder time of day, in minutes after midnight.
+  final int? remindAtMinute;
 }
 
 /// One stopwatch run for a task. `endedAt == null` means it is still running,
@@ -134,7 +156,7 @@ class AppDatabase extends _$AppDatabase {
       : super(executor ?? driftDatabase(name: 'tasktrail'));
 
   @override
-  int get schemaVersion => 6;
+  int get schemaVersion => 7;
 
   @override
   MigrationStrategy get migration => MigrationStrategy(
@@ -151,6 +173,10 @@ class AppDatabase extends _$AppDatabase {
           }
           if (from < 4) await m.createTable(dailyAppUsages);
           if (from < 5) await m.createTable(userNotes);
+          if (from < 7) {
+            await m.addColumn(tasks, tasks.plannedAllDay);
+            await m.addColumn(tasks, tasks.remindAtMinute);
+          }
           if (from < 6) {
             // IF NOT EXISTS: early installs already have usage_time_idx
             // (it used to be created only for brand-new databases).
@@ -192,6 +218,8 @@ class AppDatabase extends _$AppDatabase {
         plannedEnd: Value(schedule.end),
         remindBefore: Value(schedule.remindBefore),
         remindEvery: Value(schedule.remindEvery),
+        plannedAllDay: Value(schedule.allDay),
+        remindAtMinute: Value(schedule.remindAtMinute),
       ));
 
   Future<void> setSchedule(int id, TaskSchedule schedule) =>
@@ -200,6 +228,8 @@ class AppDatabase extends _$AppDatabase {
         plannedEnd: Value(schedule.end),
         remindBefore: Value(schedule.remindBefore),
         remindEvery: Value(schedule.remindEvery),
+        plannedAllDay: Value(schedule.allDay),
+        remindAtMinute: Value(schedule.remindAtMinute),
       ));
 
   /// Active tasks that have a planned start and a reminder.
@@ -207,7 +237,7 @@ class AppDatabase extends _$AppDatabase {
         ..where((t) =>
             t.status.equalsValue(TaskStatus.active) &
             t.plannedStart.isNotNull() &
-            t.remindBefore.isNotNull()))
+            (t.remindBefore.isNotNull() | t.remindAtMinute.isNotNull())))
       .get();
 
   Future<void> updateTask(int id, {String? title, String? description}) =>

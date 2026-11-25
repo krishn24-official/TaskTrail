@@ -352,7 +352,11 @@ class DataManager {
         for (final t in tasks)
           [
             t.id, t.title, t.description, t.status == TaskStatus.done ? 'Done' : 'To do',
-            formatStamp(t.createdAt), formatStamp(t.plannedStart), formatStamp(t.plannedEnd), formatStamp(t.completedAt),
+            formatStamp(t.createdAt),
+            t.plannedAllDay && t.plannedStart != null
+                ? '${DateFormat('yyyy-MM-dd').format(t.plannedStart!)} (all day)'
+                : formatStamp(t.plannedStart),
+            formatStamp(t.plannedEnd), formatStamp(t.completedAt),
             formatClock(totals[t.id] ?? Duration.zero), (totals[t.id] ?? Duration.zero).inSeconds,
           ],
       ],

@@ -1,3 +1,5 @@
+import 'package:intl/intl.dart';
+
 import '../core/format.dart';
 import '../core/links.dart';
 import 'database.dart';
@@ -35,6 +37,8 @@ List<List<Object?>> taskReportRows(List<TaskReport> reports) {
     final t = r.task;
     final planned = t.plannedStart == null
         ? ''
+        : t.plannedAllDay
+        ? 'Planned ${DateFormat('yyyy-MM-dd').format(t.plannedStart!)} (all day)'
         : 'Planned ${formatStamp(t.plannedStart)}${t.plannedEnd == null ? '' : ' – ${formatStamp(t.plannedEnd)}'}';
     rows.add([
       t.title,
@@ -146,7 +150,9 @@ String taskReportHtml(List<TaskReport> reports, {required DateTime generated}) {
           '<span class="badge ${isDone ? 'done' : ''}">${isDone ? 'Done' : 'To do'}</span>'
           '<span class="total">${_esc(formatShort(r.total))}</span></div>')
       ..write('<p class="meta">Created ${_esc(formatWhenLong(t.createdAt))}');
-    if (t.plannedStart != null) {
+    if (t.plannedStart != null && t.plannedAllDay) {
+      b.write(' · Planned ${_esc(formatDate(t.plannedStart!))} (all day)');
+    } else if (t.plannedStart != null) {
       b.write(' · Planned ${_esc(formatWhenLong(t.plannedStart!))}');
       if (t.plannedEnd != null) b.write(' – ${_esc(formatWhenLong(t.plannedEnd!))}');
     }

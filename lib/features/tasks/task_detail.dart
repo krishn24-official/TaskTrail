@@ -80,6 +80,7 @@ class TaskDetail extends ConsumerWidget {
 }
 
 /// "Created Fri, Nov 20, 2026 at 6:35 PM", plus completion time if done.
+/// Each part wraps its text on narrow screens instead of overflowing.
 class _CreatedLine extends ConsumerWidget {
   const _CreatedLine({required this.task});
 
@@ -92,7 +93,6 @@ class _CreatedLine extends ConsumerWidget {
         ?.copyWith(color: theme.colorScheme.onSurfaceVariant);
     final done = task.completedAt;
     final start = task.plannedStart;
-    final end = task.plannedEnd;
     return Wrap(
       spacing: 16,
       runSpacing: 2,
@@ -100,24 +100,26 @@ class _CreatedLine extends ConsumerWidget {
         Row(mainAxisSize: MainAxisSize.min, children: [
           Icon(Icons.event_outlined, size: 14, color: style?.color),
           const SizedBox(width: 4),
-          Text('Created ${formatDate(task.createdAt)} at ${formatTime(task.createdAt)}',
-              style: style),
+          Flexible(
+            child: Text('Created ${formatDate(task.createdAt)} at ${formatTime(task.createdAt)}',
+                style: style),
+          ),
         ]),
         if (start != null)
           Row(mainAxisSize: MainAxisSize.min, children: [
             Icon(Icons.schedule, size: 14, color: style?.color),
             const SizedBox(width: 4),
-            Text(
-                'Planned ${formatWhen(start)}'
-                '${end == null ? '' : ' – ${startOfDay(end) == startOfDay(start) ? formatTime(end) : formatWhen(end)}'}',
-                style: style),
+            Flexible(
+              child: Text(plannedLabel(task), style: style),
+            ),
           ]),
-        if (start != null && task.remindBefore != null && done == null)
+        if (hasReminder(task) && done == null)
           Row(mainAxisSize: MainAxisSize.min, children: [
             Icon(Icons.notifications_outlined, size: 14, color: style?.color),
             const SizedBox(width: 4),
-            Text('Reminder: ${describeReminder(task.remindBefore, task.remindEvery)}',
-                style: style),
+            Flexible(
+              child: Text('Reminder: ${describeTaskReminder(task)}', style: style),
+            ),
           ]),
         if (done != null)
           InkWell(
@@ -125,7 +127,8 @@ class _CreatedLine extends ConsumerWidget {
             child: Row(mainAxisSize: MainAxisSize.min, children: [
               Icon(Icons.check_circle_outline, size: 14, color: style?.color),
               const SizedBox(width: 4),
-              Text('Completed ${formatDate(done)} at ${formatTime(done)}', style: style),
+              Flexible(
+                  child: Text('Completed ${formatDate(done)} at ${formatTime(done)}', style: style)),
               const SizedBox(width: 4),
               Icon(Icons.edit, size: 12, color: style?.color),
             ]),
@@ -284,7 +287,10 @@ class _LiveNotesState extends ConsumerState<_LiveNotes> {
           padding: const EdgeInsets.symmetric(horizontal: 16),
           child: TextField(
             controller: _input,
-            autofocus: true,
+            // Desktop only: on a phone this would pop up the keyboard every
+            // time a running task is opened.
+            autofocus: const {TargetPlatform.windows, TargetPlatform.linux, TargetPlatform.macOS}
+                .contains(Theme.of(context).platform),
             decoration: InputDecoration(
               hintText: 'What are you doing right now?',
               border: const OutlineInputBorder(),

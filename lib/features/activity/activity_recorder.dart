@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/foundation.dart';
 
+import '../../core/errors.dart';
 import '../../data/database.dart';
 import 'activity_probe.dart';
 
@@ -14,6 +15,7 @@ class ActivityRecorder {
     this.interval = const Duration(seconds: 2),
     this.idleThreshold = const Duration(minutes: 2),
     this.flushInterval = const Duration(seconds: 15),
+    this.maxTickGap = const Duration(minutes: 1),
     DateTime Function()? clock,
   }) : _clock = clock ?? DateTime.now;
 
@@ -25,6 +27,11 @@ class ActivityRecorder {
   /// How often an ongoing segment's end time is saved, so a crash loses
   /// at most this much.
   final Duration flushInterval;
+
+  /// Ticks normally arrive every [interval]. A longer gap means the computer
+  /// slept or the process was suspended, so the open segment is ended at the
+  /// last tick instead of stretching across the gap.
+  final Duration maxTickGap;
   final DateTime Function() _clock;
 
   Timer? _timer;
@@ -33,6 +40,7 @@ class ActivityRecorder {
   String? _segmentKey;
   DateTime? _segmentStart;
   DateTime? _lastFlush;
+  DateTime? _lastTick;
 
   bool get isRunning => _timer != null;
 
@@ -44,7 +52,15 @@ class ActivityRecorder {
   Future<void> stop() async {
     _timer?.cancel();
     _timer = null;
-    await _closeSegment(_clock());
+    await _closeSegment(_endBefore(_clock()));
+    _lastTick = null;
+  }
+
+  /// [now], or the last tick if nothing was sampled for longer than
+  /// [maxTickGap] (the computer slept), so the gap isn't counted.
+  DateTime _endBefore(DateTime now) {
+    final last = _lastTick;
+    return last != null && now.difference(last) > maxTickGap ? last : now;
   }
 
   @visibleForTesting
@@ -53,6 +69,13 @@ class ActivityRecorder {
     _busy = true;
     try {
       final now = _clock();
+      final resumeEnd = _endBefore(now);
+      _lastTick = now;
+      if (resumeEnd != now) {
+        // Woke from sleep: end the open segment where sampling stopped. A
+        // new one starts below, because the segment key is now cleared.
+        await _closeSegment(resumeEnd);
+      }
       final idle = probe.idleTime();
       final isIdle = idle >= idleThreshold;
       final app = isIdle ? null : probe.current();
@@ -76,7 +99,7 @@ class ActivityRecorder {
         _lastFlush = now;
       }
     } catch (e, st) {
-      debugPrint('Activity tracking error: $e\n$st');
+      debugPrint('Activity tracking error: ${describeError(e)}\n$st');
     } finally {
       _busy = false;
     }

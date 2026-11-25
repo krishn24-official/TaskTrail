@@ -5,6 +5,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:local_auth/local_auth.dart';
 
+import '../../core/errors.dart';
+
 /// How long password notes stay unlocked without being used.
 const vaultTimeout = Duration(minutes: 5);
 
@@ -46,7 +48,7 @@ class Vault extends Notifier<bool> {
         _ => UnlockResult.cancelled,
       };
     } catch (e) {
-      debugPrint('Unlock failed: $e');
+      debugPrint('Unlock failed: ${describeError(e)}');
       return UnlockResult.unavailable;
     }
     state = true;

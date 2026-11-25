@@ -43,11 +43,20 @@ class _Entry {
   _Entry._(this.session, this.task, this.taskId, this.start, this.end);
 
   _Entry.tracked(Session s, Task? task, DateTime now)
-      : this._(s, task, s.taskId, s.startedAt, s.endedAt ?? now);
+    : this._(s, task, s.taskId, s.startedAt, s.endedAt ?? now);
 
+  /// All-day tasks cover their whole day; timed ones their planned span
+  /// (30 minutes when there's no expected end).
   _Entry.planned(Task t)
-      : this._(null, t, t.id, t.plannedStart!,
-            t.plannedEnd ?? t.plannedStart!.add(plannedDefaultLength));
+    : this._(
+        null,
+        t,
+        t.id,
+        t.plannedAllDay ? startOfDay(t.plannedStart!) : t.plannedStart!,
+        t.plannedAllDay
+            ? _addDays(startOfDay(t.plannedStart!), 1)
+            : t.plannedEnd ?? t.plannedStart!.add(plannedDefaultLength),
+      );
 
   /// Null for a planned task.
   final Session? session;
@@ -57,6 +66,10 @@ class _Entry {
   final DateTime end;
 
   bool get planned => session == null;
+
+  /// A planned task with a date but no time: shown in the "All day" row,
+  /// not on the hour grid.
+  bool get allDay => planned && (task?.plannedAllDay ?? false);
   bool get running => session != null && session!.endedAt == null;
   String get title => task?.title ?? 'Task';
   Color get color => taskColor(taskId);
@@ -68,8 +81,13 @@ class _Entry {
   _Entry? clipTo(DateTime day) {
     final dayEnd = _addDays(day, 1);
     if (!overlaps(day, dayEnd)) return null;
-    return _Entry._(session, task, taskId, start.isBefore(day) ? day : start,
-        end.isAfter(dayEnd) ? dayEnd : end);
+    return _Entry._(
+      session,
+      task,
+      taskId,
+      start.isBefore(day) ? day : start,
+      end.isAfter(dayEnd) ? dayEnd : end,
+    );
   }
 }
 
@@ -97,8 +115,8 @@ List<(Task?, int, Duration)> _dayTotals(List<_Entry> entries, DateTime day) {
   return list;
 }
 
-void _openSession(BuildContext context, Session s) => Navigator.of(context)
-    .push(MaterialPageRoute(builder: (_) => SessionPage(sessionId: s.id)));
+void _openSession(BuildContext context, Session s) =>
+    Navigator.of(context).push(MaterialPageRoute(builder: (_) => SessionPage(sessionId: s.id)));
 
 class CalendarPage extends ConsumerStatefulWidget {
   const CalendarPage({super.key});
@@ -142,26 +160,26 @@ class _CalendarPageState extends ConsumerState<CalendarPage> {
   }
 
   (DateTime, DateTime) _range() => switch (_view) {
-        CalendarView.day => (_anchor, _addDays(_anchor, 1)),
-        CalendarView.week => (_weekStart(_anchor), _addDays(_weekStart(_anchor), 7)),
-        CalendarView.month => (
-            _weekStart(DateTime(_anchor.year, _anchor.month)),
-            _addDays(_weekStart(DateTime(_anchor.year, _anchor.month)), 42),
-          ),
-      };
+    CalendarView.day => (_anchor, _addDays(_anchor, 1)),
+    CalendarView.week => (_weekStart(_anchor), _addDays(_weekStart(_anchor), 7)),
+    CalendarView.month => (
+      _weekStart(DateTime(_anchor.year, _anchor.month)),
+      _addDays(_weekStart(DateTime(_anchor.year, _anchor.month)), 42),
+    ),
+  };
 
   void _shift(int dir) => setState(() {
-        _anchor = switch (_view) {
-          CalendarView.day => _addDays(_anchor, dir),
-          CalendarView.week => _addDays(_anchor, 7 * dir),
-          CalendarView.month => DateTime(_anchor.year, _anchor.month + dir),
-        };
-      });
+    _anchor = switch (_view) {
+      CalendarView.day => _addDays(_anchor, dir),
+      CalendarView.week => _addDays(_anchor, 7 * dir),
+      CalendarView.month => DateTime(_anchor.year, _anchor.month + dir),
+    };
+  });
 
   void _openDay(DateTime day) => setState(() {
-        _anchor = day;
-        _view = CalendarView.day;
-      });
+    _anchor = day;
+    _view = CalendarView.day;
+  });
 
   String _title(DateTime from, DateTime to) {
     switch (_view) {
@@ -188,7 +206,8 @@ class _CalendarPageState extends ConsumerState<CalendarPage> {
     // Refresh once a minute, and only when something on screen moves: a
     // running session grows and the current-time line advances.
     final wallClock = DateTime.now();
-    final live = sessions.any((s) => s.endedAt == null) ||
+    final live =
+        sessions.any((s) => s.endedAt == null) ||
         (!wallClock.isBefore(from) && wallClock.isBefore(to));
     final now = live ? (ref.watch(minuteClockProvider).value ?? wallClock) : wallClock;
     final tasks = {for (final t in ref.watch(tasksProvider).value ?? const <Task>[]) t.id: t};
@@ -200,7 +219,7 @@ class _CalendarPageState extends ConsumerState<CalendarPage> {
     ];
     final theme = Theme.of(context);
 
-    final nav = Row(
+    Widget nav({required bool compact}) => Row(
       children: [
         OutlinedButton(
           onPressed: () => setState(() => _anchor = startOfDay(DateTime.now())),
@@ -208,24 +227,43 @@ class _CalendarPageState extends ConsumerState<CalendarPage> {
         ),
         const SizedBox(width: 4),
         IconButton(
-            tooltip: 'Previous', onPressed: () => _shift(-1), icon: const Icon(Icons.chevron_left)),
+          tooltip: 'Previous',
+          onPressed: () => _shift(-1),
+          icon: const Icon(Icons.chevron_left),
+        ),
         IconButton(
-            tooltip: 'Next', onPressed: () => _shift(1), icon: const Icon(Icons.chevron_right)),
+          tooltip: 'Next',
+          onPressed: () => _shift(1),
+          icon: const Icon(Icons.chevron_right),
+        ),
         const SizedBox(width: 4),
         Expanded(
-          child: Text(_title(from, to),
-              maxLines: 1, overflow: TextOverflow.ellipsis, style: theme.textTheme.titleLarge),
-        ),
-        Tooltip(
-          message: 'Show planned tasks (outlined) next to tracked time',
-          child: FilterChip(
-            label: const Text('Planned'),
-            avatar: const Icon(Icons.schedule, size: 18),
-            showCheckmark: false,
-            selected: _showPlanned,
-            onSelected: (v) => setState(() => _showPlanned = v),
+          child: Text(
+            _title(from, to),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: theme.textTheme.titleLarge,
           ),
         ),
+        if (compact)
+          IconButton(
+            tooltip: _showPlanned ? 'Hide planned tasks' : 'Show planned tasks',
+            isSelected: _showPlanned,
+            icon: const Icon(Icons.schedule_outlined),
+            selectedIcon: const Icon(Icons.schedule),
+            onPressed: () => setState(() => _showPlanned = !_showPlanned),
+          )
+        else
+          Tooltip(
+            message: 'Show planned tasks (outlined) next to tracked time',
+            child: FilterChip(
+              label: const Text('Planned'),
+              avatar: const Icon(Icons.schedule, size: 18),
+              showCheckmark: false,
+              selected: _showPlanned,
+              onSelected: (v) => setState(() => _showPlanned = v),
+            ),
+          ),
       ],
     );
     final picker = SegmentedButton<CalendarView>(
@@ -242,46 +280,54 @@ class _CalendarPageState extends ConsumerState<CalendarPage> {
 
     final body = switch (_view) {
       CalendarView.day => Column(
-          children: [
-            _DaySummary(totals: _dayTotals(entries, _anchor)),
-            const Divider(height: 1),
-            Expanded(
-              child: _TimeGrid(
-                key: const ValueKey('day'),
-                days: [_anchor],
-                entries: entries,
-                now: now,
-                showHeader: false,
-              ),
+        children: [
+          _DaySummary(totals: _dayTotals(entries, _anchor)),
+          const Divider(height: 1),
+          Expanded(
+            child: _TimeGrid(
+              key: const ValueKey('day'),
+              days: [_anchor],
+              entries: entries,
+              now: now,
+              showHeader: false,
             ),
-          ],
-        ),
+          ),
+        ],
+      ),
       CalendarView.week => _TimeGrid(
-          key: const ValueKey('week'),
-          days: [for (var i = 0; i < 7; i++) _addDays(from, i)],
-          entries: entries,
-          now: now,
-          onDayTap: _openDay,
-        ),
+        key: const ValueKey('week'),
+        days: [for (var i = 0; i < 7; i++) _addDays(from, i)],
+        entries: entries,
+        now: now,
+        onDayTap: _openDay,
+      ),
       CalendarView.month => _MonthGrid(
-          start: from,
-          month: _anchor.month,
-          entries: entries,
-          now: now,
-          onDayTap: _openDay,
-        ),
+        start: from,
+        month: _anchor.month,
+        entries: entries,
+        now: now,
+        onDayTap: _openDay,
+      ),
     };
 
     return Column(
       children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
-          child: LayoutBuilder(builder: (context, c) {
-            if (c.maxWidth < 560) {
-              return Column(children: [nav, const SizedBox(height: 8), picker]);
-            }
-            return Row(children: [Expanded(child: nav), const SizedBox(width: 12), picker]);
-          }),
+          child: LayoutBuilder(
+            builder: (context, c) {
+              if (c.maxWidth < 560) {
+                return Column(children: [nav(compact: true), const SizedBox(height: 8), picker]);
+              }
+              return Row(
+                children: [
+                  Expanded(child: nav(compact: false)),
+                  const SizedBox(width: 12),
+                  picker,
+                ],
+              );
+            },
+          ),
         ),
         const Divider(height: 1),
         Expanded(child: body),
@@ -304,8 +350,9 @@ class _DaySummary extends StatelessWidget {
       return Padding(
         padding: const EdgeInsets.all(16),
         child: Align(
-            alignment: Alignment.centerLeft,
-            child: Text('No time tracked on this day.', style: muted)),
+          alignment: Alignment.centerLeft,
+          child: Text('No time tracked on this day.', style: muted),
+        ),
       );
     }
     final total = totals.fold(Duration.zero, (s, t) => s + t.$3);
@@ -379,8 +426,9 @@ class _TimeGridState extends State<_TimeGrid> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final today = startOfDay(widget.now);
-    final hourStyle =
-        theme.textTheme.labelSmall?.copyWith(color: theme.colorScheme.onSurfaceVariant);
+    final hourStyle = theme.textTheme.labelSmall?.copyWith(
+      color: theme.colorScheme.onSurfaceVariant,
+    );
 
     return Column(
       children: [
@@ -402,6 +450,33 @@ class _TimeGridState extends State<_TimeGrid> {
             ),
           ),
         if (widget.showHeader) const Divider(height: 1),
+        if (widget.entries.any((e) => e.allDay)) ...[
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 4),
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SizedBox(
+                  width: _gutterWidth,
+                  child: Padding(
+                    padding: const EdgeInsets.only(top: 4, right: 8),
+                    child: Text('All day', textAlign: TextAlign.right, style: hourStyle),
+                  ),
+                ),
+                for (final d in widget.days)
+                  Expanded(
+                    child: Column(
+                      children: [
+                        for (final e in widget.entries)
+                          if (e.allDay && e.clipTo(d) != null) _AllDayChip(entry: e),
+                      ],
+                    ),
+                  ),
+              ],
+            ),
+          ),
+          const Divider(height: 1),
+        ],
         Expanded(
           child: SingleChildScrollView(
             controller: _scroll,
@@ -418,8 +493,10 @@ class _TimeGridState extends State<_TimeGrid> {
                           Positioned(
                             top: h * _hourHeight - 7,
                             right: 8,
-                            child: Text(DateFormat.j().format(DateTime(2000, 1, 1, h)),
-                                style: hourStyle),
+                            child: Text(
+                              DateFormat.j().format(DateTime(2000, 1, 1, h)),
+                              style: hourStyle,
+                            ),
                           ),
                       ],
                     ),
@@ -429,7 +506,8 @@ class _TimeGridState extends State<_TimeGrid> {
                       child: _DayColumn(
                         day: d,
                         entries: [
-                          for (final e in widget.entries) ?e.clipTo(d),
+                          for (final e in widget.entries)
+                            if (!e.allDay) ?e.clipTo(d),
                         ],
                         now: d == today ? widget.now : null,
                       ),
@@ -460,9 +538,12 @@ class _DayHeader extends StatelessWidget {
       onTap: onTap,
       child: Column(
         children: [
-          Text(DateFormat.E().format(day).toUpperCase(),
-              style: theme.textTheme.labelSmall
-                  ?.copyWith(color: isToday ? scheme.primary : scheme.onSurfaceVariant)),
+          Text(
+            DateFormat.E().format(day).toUpperCase(),
+            style: theme.textTheme.labelSmall?.copyWith(
+              color: isToday ? scheme.primary : scheme.onSurfaceVariant,
+            ),
+          ),
           const SizedBox(height: 2),
           Container(
             width: 34,
@@ -472,9 +553,12 @@ class _DayHeader extends StatelessWidget {
               shape: BoxShape.circle,
               color: isToday ? scheme.primary : null,
             ),
-            child: Text('${day.day}',
-                style: theme.textTheme.titleMedium
-                    ?.copyWith(color: isToday ? scheme.onPrimary : scheme.onSurface)),
+            child: Text(
+              '${day.day}',
+              style: theme.textTheme.titleMedium?.copyWith(
+                color: isToday ? scheme.onPrimary : scheme.onSurface,
+              ),
+            ),
           ),
         ],
       ),
@@ -499,50 +583,57 @@ class _DayColumn extends StatelessWidget {
     final placed = _layout(entries);
     final n = now;
 
-    return LayoutBuilder(builder: (context, c) {
-      final width = c.maxWidth - 4;
-      return Container(
-        decoration: BoxDecoration(border: Border(left: BorderSide(color: lineColor))),
-        child: Stack(
-          clipBehavior: Clip.none,
-          children: [
-            for (var h = 1; h < 24; h++)
-              Positioned(
-                top: h * _hourHeight,
-                left: 0,
-                right: 0,
-                child: Divider(height: 1, color: lineColor),
-              ),
-            for (final p in placed)
-              Positioned(
-                top: _y(p.entry.start),
-                height: (_y(p.entry.end) - _y(p.entry.start)).clamp(_minBlockHeight, double.infinity),
-                left: 2 + width * p.column / p.columns,
-                width: width / p.columns - 2,
-                child: p.entry.planned
-                    ? _PlannedBlock(entry: p.entry, now: n ?? DateTime.now())
-                    : _SessionBlock(entry: p.entry),
-              ),
-            if (n != null)
-              Positioned(
-                top: _y(n) - 5,
-                left: -5,
-                right: 0,
-                child: Row(
-                  children: [
-                    Container(
-                      width: 10,
-                      height: 10,
-                      decoration: BoxDecoration(color: scheme.error, shape: BoxShape.circle),
-                    ),
-                    Expanded(child: Container(height: 2, color: scheme.error)),
-                  ],
+    return LayoutBuilder(
+      builder: (context, c) {
+        final width = c.maxWidth - 4;
+        return Container(
+          decoration: BoxDecoration(
+            border: Border(left: BorderSide(color: lineColor)),
+          ),
+          child: Stack(
+            clipBehavior: Clip.none,
+            children: [
+              for (var h = 1; h < 24; h++)
+                Positioned(
+                  top: h * _hourHeight,
+                  left: 0,
+                  right: 0,
+                  child: Divider(height: 1, color: lineColor),
                 ),
-              ),
-          ],
-        ),
-      );
-    });
+              for (final p in placed)
+                Positioned(
+                  top: _y(p.entry.start),
+                  height: (_y(p.entry.end) - _y(p.entry.start)).clamp(
+                    _minBlockHeight,
+                    double.infinity,
+                  ),
+                  left: 2 + width * p.column / p.columns,
+                  width: width / p.columns - 2,
+                  child: p.entry.planned
+                      ? _PlannedBlock(entry: p.entry, now: n ?? DateTime.now())
+                      : _SessionBlock(entry: p.entry),
+                ),
+              if (n != null)
+                Positioned(
+                  top: _y(n) - 5,
+                  left: -5,
+                  right: 0,
+                  child: Row(
+                    children: [
+                      Container(
+                        width: 10,
+                        height: 10,
+                        decoration: BoxDecoration(color: scheme.error, shape: BoxShape.circle),
+                      ),
+                      Expanded(child: Container(height: 2, color: scheme.error)),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+        );
+      },
+    );
   }
 }
 
@@ -559,8 +650,7 @@ List<_Placed> _layout(List<_Entry> entries) {
   // Very short sessions are drawn taller than they are, so lay out by
   // their drawn size to stop them hiding each other.
   const minVisual = Duration(seconds: (_minBlockHeight / _hourHeight * 3600) ~/ 1);
-  DateTime visualEnd(_Entry e) =>
-      e.duration < minVisual ? e.start.add(minVisual) : e.end;
+  DateTime visualEnd(_Entry e) => e.duration < minVisual ? e.start.add(minVisual) : e.end;
 
   final sorted = [...entries]..sort((a, b) => a.start.compareTo(b.start));
   final result = <_Placed>[];
@@ -630,26 +720,37 @@ class _SessionBlock extends StatelessWidget {
                     borderRadius: BorderRadius.circular(6),
                   )
                 : null,
-            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-            child: LayoutBuilder(builder: (context, c) {
-              final small = Theme.of(context).textTheme.labelSmall?.copyWith(color: on);
-              final bold = small?.copyWith(fontWeight: FontWeight.w600);
-              if (c.maxHeight < 34) {
-                return Text(entry.title,
-                    maxLines: 1, overflow: TextOverflow.ellipsis, style: bold);
-              }
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(entry.title,
-                      maxLines: 1, overflow: TextOverflow.ellipsis, style: bold),
-                  Text(range, maxLines: 1, overflow: TextOverflow.ellipsis, style: small),
-                  if (reason != null && c.maxHeight >= 50)
-                    Text('Paused: $reason',
-                        maxLines: 1, overflow: TextOverflow.ellipsis, style: small),
-                ],
-              );
-            }),
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+            child: LayoutBuilder(
+              builder: (context, c) {
+                // Week view on a phone: columns are too narrow for text.
+                if (c.maxWidth < 24) return const SizedBox.shrink();
+                final small = Theme.of(context).textTheme.labelSmall?.copyWith(color: on);
+                final bold = small?.copyWith(fontWeight: FontWeight.w600);
+                if (c.maxHeight < 34) {
+                  return Text(
+                    entry.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: bold,
+                  );
+                }
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(entry.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: bold),
+                    Text(range, maxLines: 1, overflow: TextOverflow.ellipsis, style: small),
+                    if (reason != null && c.maxHeight >= 50)
+                      Text(
+                        'Paused: $reason',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: small,
+                      ),
+                  ],
+                );
+              },
+            ),
           ),
         ),
       ),
@@ -694,38 +795,96 @@ class _PlannedBlock extends ConsumerWidget {
           child: InkWell(
             onTap: () => ref.read(selectedTaskProvider.notifier).select(t.id),
             child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-              child: LayoutBuilder(builder: (context, c) {
-                final small = theme.textTheme.labelSmall?.copyWith(color: textColor);
-                final bold = small?.copyWith(
-                  fontWeight: FontWeight.w600,
-                  decoration: done ? TextDecoration.lineThrough : null,
-                );
-                final icon = Icon(done ? Icons.check_circle_outline : Icons.schedule,
-                    size: 12, color: overdue ? theme.colorScheme.error : color);
-                final title = Row(children: [
-                  icon,
-                  const SizedBox(width: 4),
-                  Expanded(
-                    child: Text(entry.title,
-                        maxLines: 1, overflow: TextOverflow.ellipsis, style: bold),
-                  ),
-                ]);
-                if (c.maxHeight < 34) return title;
-                return Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    title,
-                    Text(range, maxLines: 1, overflow: TextOverflow.ellipsis, style: small),
-                    if (status != null && c.maxHeight >= 50)
-                      Text(status,
+              padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+              child: LayoutBuilder(
+                builder: (context, c) {
+                  if (c.maxWidth < 14) return const SizedBox.shrink();
+                  final small = theme.textTheme.labelSmall?.copyWith(color: textColor);
+                  final bold = small?.copyWith(
+                    fontWeight: FontWeight.w600,
+                    decoration: done ? TextDecoration.lineThrough : null,
+                  );
+                  final icon = Icon(
+                    done ? Icons.check_circle_outline : Icons.schedule,
+                    size: 12,
+                    color: overdue ? theme.colorScheme.error : color,
+                  );
+                  if (c.maxWidth < 40) return Align(alignment: Alignment.topLeft, child: icon);
+                  final title = Row(
+                    children: [
+                      icon,
+                      const SizedBox(width: 4),
+                      Expanded(
+                        child: Text(
+                          entry.title,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: small?.copyWith(
-                              color: overdue ? theme.colorScheme.error : null)),
-                  ],
-                );
-              }),
+                          style: bold,
+                        ),
+                      ),
+                    ],
+                  );
+                  if (c.maxHeight < 34) return title;
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      title,
+                      Text(range, maxLines: 1, overflow: TextOverflow.ellipsis, style: small),
+                      if (status != null && c.maxHeight >= 50)
+                        Text(
+                          status,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: small?.copyWith(color: overdue ? theme.colorScheme.error : null),
+                        ),
+                    ],
+                  );
+                },
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// An all-day planned task in the row above the hour grid.
+class _AllDayChip extends ConsumerWidget {
+  const _AllDayChip({required this.entry});
+
+  final _Entry entry;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final theme = Theme.of(context);
+    final done = entry.task?.status == TaskStatus.done;
+    return Opacity(
+      opacity: done ? 0.55 : 1,
+      child: Tooltip(
+        message: '${entry.title}\nPlanned (all day)${done ? '\nDone' : ''}',
+        child: Material(
+          color: entry.color.withValues(alpha: 0.14),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(4),
+            side: BorderSide(color: entry.color),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: InkWell(
+            onTap: () => ref.read(selectedTaskProvider.notifier).select(entry.taskId),
+            child: Container(
+              height: 20,
+              margin: const EdgeInsets.symmetric(horizontal: 1),
+              padding: const EdgeInsets.symmetric(horizontal: 4),
+              alignment: Alignment.centerLeft,
+              child: Text(
+                entry.title,
+                maxLines: 1,
+                overflow: TextOverflow.clip,
+                style: theme.textTheme.labelSmall?.copyWith(
+                  decoration: done ? TextDecoration.lineThrough : null,
+                ),
+              ),
             ),
           ),
         ),
@@ -765,10 +924,11 @@ class _MonthGrid extends StatelessWidget {
             children: [
               for (var i = 0; i < 7; i++)
                 Expanded(
-                  child: Text(DateFormat.E().format(_addDays(start, i)).toUpperCase(),
-                      textAlign: TextAlign.center,
-                      style: theme.textTheme.labelSmall
-                          ?.copyWith(color: scheme.onSurfaceVariant)),
+                  child: Text(
+                    DateFormat.E().format(_addDays(start, i)).toUpperCase(),
+                    textAlign: TextAlign.center,
+                    style: theme.textTheme.labelSmall?.copyWith(color: scheme.onSurfaceVariant),
+                  ),
                 ),
             ],
           ),
@@ -827,45 +987,59 @@ class _MonthCell extends StatelessWidget {
       onTap: onTap,
       child: Container(
         decoration: BoxDecoration(
-          border: Border(top: BorderSide(color: lineColor), left: BorderSide(color: lineColor)),
+          border: Border(
+            top: BorderSide(color: lineColor),
+            left: BorderSide(color: lineColor),
+          ),
         ),
         padding: const EdgeInsets.all(4),
-        child: LayoutBuilder(builder: (context, c) {
-          // Tracked totals first, then planned tasks, as many as fit.
-          final rows = <Widget>[
-            for (final (task, id, d) in totals) _trackedRow(theme, task, id, d, dim),
-            for (final e in planned) _plannedRow(theme, e, dim),
-          ];
-          final fit = ((c.maxHeight - 26) / (rowHeight + 2)).floor().clamp(0, 99);
-          final shown = rows.length > fit ? (fit - 1).clamp(0, 99) : rows.length;
-          final hidden = rows.length - shown;
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Center(
-                child: Container(
-                  width: 24,
-                  height: 24,
-                  alignment: Alignment.center,
-                  decoration: BoxDecoration(
-                      shape: BoxShape.circle, color: isToday ? scheme.primary : null),
-                  child: Text('${day.day}',
+        child: LayoutBuilder(
+          builder: (context, c) {
+            // Tracked totals first, then planned tasks, as many as fit.
+            // Phone cells are ~55px wide: show just the time spent / start time.
+            final narrow = c.maxWidth < 90;
+            final rows = <Widget>[
+              for (final (task, id, d) in totals) _trackedRow(theme, task, id, d, dim, narrow),
+              for (final e in planned) _plannedRow(theme, e, dim, narrow),
+            ];
+            final fit = ((c.maxHeight - 26) / (rowHeight + 2)).floor().clamp(0, 99);
+            final shown = rows.length > fit ? (fit - 1).clamp(0, 99) : rows.length;
+            final hidden = rows.length - shown;
+            return Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Center(
+                  child: Container(
+                    width: 24,
+                    height: 24,
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: isToday ? scheme.primary : null,
+                    ),
+                    child: Text(
+                      '${day.day}',
                       style: theme.textTheme.labelMedium?.copyWith(
-                          color: isToday
-                              ? scheme.onPrimary
-                              : dim
-                                  ? scheme.onSurfaceVariant.withValues(alpha: 0.5)
-                                  : scheme.onSurface)),
+                        color: isToday
+                            ? scheme.onPrimary
+                            : dim
+                            ? scheme.onSurfaceVariant.withValues(alpha: 0.5)
+                            : scheme.onSurface,
+                      ),
+                    ),
+                  ),
                 ),
-              ),
-              const SizedBox(height: 2),
-              ...rows.take(shown),
-              if (hidden > 0)
-                Text('+$hidden more',
-                    style: theme.textTheme.labelSmall?.copyWith(color: scheme.onSurfaceVariant)),
-            ],
-          );
-        }),
+                const SizedBox(height: 2),
+                ...rows.take(shown),
+                if (hidden > 0)
+                  Text(
+                    '+$hidden more',
+                    style: theme.textTheme.labelSmall?.copyWith(color: scheme.onSurfaceVariant),
+                  ),
+              ],
+            );
+          },
+        ),
       ),
     );
   }
@@ -873,7 +1047,7 @@ class _MonthCell extends StatelessWidget {
   static const rowHeight = 18.0;
 
   /// Filled chip: time tracked on this task that day.
-  Widget _trackedRow(ThemeData theme, Task? task, int id, Duration d, bool dim) {
+  Widget _trackedRow(ThemeData theme, Task? task, int id, Duration d, bool dim, bool narrow) {
     final on = _onColor(taskColor(id));
     return Container(
       height: rowHeight,
@@ -883,23 +1057,37 @@ class _MonthCell extends StatelessWidget {
         color: taskColor(id).withValues(alpha: dim ? 0.5 : 1),
         borderRadius: BorderRadius.circular(4),
       ),
-      child: Row(
-        children: [
-          Expanded(
-            child: Text(task?.title ?? 'Task',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.labelSmall?.copyWith(color: on)),
-          ),
-          Text(formatShort(d),
-              style: theme.textTheme.labelSmall?.copyWith(color: on, fontWeight: FontWeight.w600)),
-        ],
-      ),
+      child: narrow
+          ? Text(
+              formatShort(d),
+              maxLines: 1,
+              overflow: TextOverflow.clip,
+              style: theme.textTheme.labelSmall?.copyWith(color: on, fontWeight: FontWeight.w600),
+            )
+          : Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    task?.title ?? 'Task',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.labelSmall?.copyWith(color: on),
+                  ),
+                ),
+                Text(
+                  formatShort(d),
+                  style: theme.textTheme.labelSmall?.copyWith(
+                    color: on,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+            ),
     );
   }
 
   /// Outlined chip: a task planned to start that day.
-  Widget _plannedRow(ThemeData theme, _Entry e, bool dim) {
+  Widget _plannedRow(ThemeData theme, _Entry e, bool dim, bool narrow) {
     final done = e.task?.status == TaskStatus.done;
     return Opacity(
       opacity: dim || done ? 0.55 : 1,
@@ -912,20 +1100,41 @@ class _MonthCell extends StatelessWidget {
           border: Border.all(color: e.color),
           borderRadius: BorderRadius.circular(4),
         ),
-        child: Row(
-          children: [
-            Text(DateFormat.jm().format(e.start),
-                style: theme.textTheme.labelSmall?.copyWith(fontWeight: FontWeight.w600)),
-            const SizedBox(width: 4),
-            Expanded(
-              child: Text(e.title,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.labelSmall?.copyWith(
-                      decoration: done ? TextDecoration.lineThrough : null)),
-            ),
-          ],
-        ),
+        child: e.allDay
+            ? Text(
+                e.title,
+                maxLines: 1,
+                overflow: narrow ? TextOverflow.clip : TextOverflow.ellipsis,
+                style: theme.textTheme.labelSmall?.copyWith(
+                  decoration: done ? TextDecoration.lineThrough : null,
+                ),
+              )
+            : narrow
+            ? Text(
+                DateFormat('h:mm').format(e.start),
+                maxLines: 1,
+                overflow: TextOverflow.clip,
+                style: theme.textTheme.labelSmall?.copyWith(fontWeight: FontWeight.w600),
+              )
+            : Row(
+                children: [
+                  Text(
+                    DateFormat.jm().format(e.start),
+                    style: theme.textTheme.labelSmall?.copyWith(fontWeight: FontWeight.w600),
+                  ),
+                  const SizedBox(width: 4),
+                  Expanded(
+                    child: Text(
+                      e.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.labelSmall?.copyWith(
+                        decoration: done ? TextDecoration.lineThrough : null,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
       ),
     );
   }

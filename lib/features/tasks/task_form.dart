@@ -1,6 +1,9 @@
+import 'dart:io';
+
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/errors.dart';
 import '../../core/format.dart';
 import '../../data/database.dart';
 import '../../data/providers.dart';
@@ -13,12 +16,16 @@ const _kRemindEvery = 'default_remind_every';
 const _maxTitle = 200;
 
 /// Opens the new-task dialog. Returns the new task's id, or null.
-Future<int?> showNewTaskDialog(BuildContext context, {String title = ''}) =>
-    showDialog<int>(context: context, builder: (_) => TaskFormDialog(initialTitle: title));
+Future<int?> showNewTaskDialog(BuildContext context, {String title = ''}) => showDialog<int>(
+  context: context,
+  builder: (_) => TaskFormDialog(initialTitle: title),
+);
 
 /// Opens the edit dialog for [task].
-Future<void> showEditTaskDialog(BuildContext context, Task task) =>
-    showDialog<void>(context: context, builder: (_) => TaskFormDialog(task: task));
+Future<void> showEditTaskDialog(BuildContext context, Task task) => showDialog<void>(
+  context: context,
+  builder: (_) => TaskFormDialog(task: task),
+);
 
 /// Create or edit a task: title, planned start/end and reminders.
 class TaskFormDialog extends ConsumerStatefulWidget {
@@ -38,6 +45,12 @@ class _TaskFormDialogState extends ConsumerState<TaskFormDialog> {
   DateTime? _end;
   int? _before;
   int? _every;
+
+  /// Date only, no start time (the user skipped the time).
+  bool _allDay = false;
+
+  /// All-day reminder time of day, in minutes after midnight; null = off.
+  int? _remindAt = defaultAllDayReminderMinute;
   String? _error;
   bool _saving = false;
 
@@ -52,6 +65,8 @@ class _TaskFormDialogState extends ConsumerState<TaskFormDialog> {
       _end = t.plannedEnd;
       _before = t.remindBefore;
       _every = t.remindEvery;
+      _allDay = t.plannedAllDay;
+      _remindAt = t.plannedAllDay ? t.remindAtMinute : defaultAllDayReminderMinute;
     } else {
       _start = _nextQuarterHour(DateTime.now());
       _before = 5;
@@ -83,7 +98,10 @@ class _TaskFormDialogState extends ConsumerState<TaskFormDialog> {
     super.dispose();
   }
 
-  Future<DateTime?> _pick(DateTime initial) async {
+  /// Picks a date, then a time. With [timeOptional], the time picker gets
+  /// a "Skip time" button: skipping returns the date alone (all day).
+  /// Returns null if the user cancelled.
+  Future<({DateTime at, bool allDay})?> _pick(DateTime initial, {bool timeOptional = false}) async {
     final date = await showDatePicker(
       context: context,
       initialDate: initial,
@@ -91,9 +109,29 @@ class _TaskFormDialogState extends ConsumerState<TaskFormDialog> {
       lastDate: DateTime(2100),
     );
     if (date == null || !mounted) return null;
-    final time = await showTimePicker(context: context, initialTime: TimeOfDay.fromDateTime(initial));
-    if (time == null) return null;
-    return DateTime(date.year, date.month, date.day, time.hour, time.minute);
+    final time = await showTimePicker(
+      context: context,
+      initialTime: TimeOfDay.fromDateTime(initial),
+      helpText: timeOptional ? 'Start time (optional)' : null,
+      cancelText: timeOptional ? 'Skip time' : null,
+    );
+    if (time == null) {
+      return timeOptional ? (at: DateTime(date.year, date.month, date.day), allDay: true) : null;
+    }
+    return (
+      at: DateTime(date.year, date.month, date.day, time.hour, time.minute),
+      allDay: false,
+    );
+  }
+
+  Future<void> _pickReminderTime() async {
+    final m = _remindAt ?? defaultAllDayReminderMinute;
+    final time = await showTimePicker(
+      context: context,
+      initialTime: TimeOfDay(hour: m ~/ 60, minute: m % 60),
+      helpText: 'Remind me at',
+    );
+    if (time != null) setState(() => _remindAt = time.hour * 60 + time.minute);
   }
 
   Future<void> _save() async {
@@ -104,16 +142,19 @@ class _TaskFormDialogState extends ConsumerState<TaskFormDialog> {
       setState(() => _error = 'Give the task a name.');
       return;
     }
-    if (_start != null && _end != null && !_end!.isAfter(_start!)) {
+    if (!_allDay && _start != null && _end != null && !_end!.isAfter(_start!)) {
       setState(() => _error = 'Expected end must be after the start time.');
       return;
     }
-    final schedule = TaskSchedule(
-      start: _start,
-      end: _start == null ? null : _end,
-      remindBefore: _start == null ? null : _before,
-      remindEvery: _start == null || _before == null || _before == 0 ? null : _every,
-    );
+    final allDay = _start != null && _allDay;
+    final schedule = allDay
+        ? TaskSchedule(start: _start, allDay: true, remindAtMinute: _remindAt)
+        : TaskSchedule(
+            start: _start,
+            end: _start == null ? null : _end,
+            remindBefore: _start == null ? null : _before,
+            remindEvery: _start == null || _before == null || _before == 0 ? null : _every,
+          );
     final db = ref.read(databaseProvider);
     final nav = Navigator.of(context);
     setState(() {
@@ -122,8 +163,11 @@ class _TaskFormDialogState extends ConsumerState<TaskFormDialog> {
     });
     try {
       if (_editing) {
-        await db.updateTask(widget.task!.id, title: title, description: _desc.text);
-        await db.setSchedule(widget.task!.id, schedule);
+        // One transaction: both parts are saved, or neither.
+        await db.transaction(() async {
+          await db.updateTask(widget.task!.id, title: title, description: _desc.text);
+          await db.setSchedule(widget.task!.id, schedule);
+        });
         nav.pop();
       } else {
         final id = await db.addTask(title, description: _desc.text, schedule: schedule);
@@ -135,7 +179,7 @@ class _TaskFormDialogState extends ConsumerState<TaskFormDialog> {
       if (mounted) {
         setState(() {
           _saving = false;
-          _error = 'Could not save the task: $e';
+          _error = 'Could not save the task: ${describeError(e)}';
         });
       }
     }
@@ -176,19 +220,57 @@ class _TaskFormDialogState extends ConsumerState<TaskFormDialog> {
               const SizedBox(height: 20),
               _DateTimeRow(
                 icon: Icons.play_circle_outline,
-                label: 'Start time',
+                label: _allDay ? 'Planned day' : 'Start time',
                 value: start,
+                allDay: _allDay,
                 emptyText: 'Not scheduled',
                 onPick: () async {
-                  final t = await _pick(start ?? _nextQuarterHour(DateTime.now()));
-                  if (t != null) setState(() => _start = t);
+                  final picked = await _pick(
+                    start ?? _nextQuarterHour(DateTime.now()),
+                    timeOptional: true,
+                  );
+                  if (picked == null) return;
+                  setState(() {
+                    _start = picked.at;
+                    _allDay = picked.allDay;
+                    if (_allDay) _end = null;
+                  });
                 },
                 onClear: () => setState(() {
                   _start = null;
                   _end = null;
+                  _allDay = false;
                 }),
               ),
-              if (start != null) ...[
+              if (start != null && _allDay) ...[
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.notifications_outlined),
+                  minLeadingWidth: 24,
+                  title: const Text('Remind me'),
+                  subtitle: Text(_remindAt == null
+                      ? 'No reminder'
+                      : 'At ${formatMinuteOfDay(_remindAt!)} on ${formatDay(start)}'),
+                  onTap: _pickReminderTime,
+                  trailing: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IconButton(
+                        tooltip: 'Change time',
+                        icon: const Icon(Icons.schedule),
+                        onPressed: _pickReminderTime,
+                      ),
+                      if (_remindAt != null)
+                        IconButton(
+                          tooltip: 'No reminder',
+                          icon: const Icon(Icons.notifications_off_outlined),
+                          onPressed: () => setState(() => _remindAt = null),
+                        ),
+                    ],
+                  ),
+                ),
+              ],
+              if (start != null && !_allDay) ...[
                 _DateTimeRow(
                   icon: Icons.flag_outlined,
                   label: 'Expected end (optional)',
@@ -196,7 +278,7 @@ class _TaskFormDialogState extends ConsumerState<TaskFormDialog> {
                   emptyText: 'No end time',
                   onPick: () async {
                     final t = await _pick(end ?? start.add(const Duration(hours: 1)));
-                    if (t != null) setState(() => _end = t);
+                    if (t != null) setState(() => _end = t.at);
                   },
                   onClear: () => setState(() => _end = null),
                 ),
@@ -220,43 +302,63 @@ class _TaskFormDialogState extends ConsumerState<TaskFormDialog> {
                   ),
                 ),
                 const SizedBox(height: 16),
-                Row(
-                  children: [
-                    const Icon(Icons.notifications_outlined),
-                    const SizedBox(width: 16),
-                    Expanded(
-                      child: DropdownButtonFormField<int?>(
-                        key: ValueKey(('before', _before)),
-                        initialValue: _before,
-                        decoration: const InputDecoration(labelText: 'Remind me', isDense: true),
-                        items: [
-                          const DropdownMenuItem(value: null, child: Text('No reminder')),
-                          for (final m in remindBeforeChoices)
-                            DropdownMenuItem(
-                                value: m, child: Text(m == 0 ? 'At start time' : '$m min before')),
-                        ],
-                        onChanged: (v) => setState(() {
-                          _before = v;
-                          if (v == null || v == 0 || (_every != null && _every! > v)) _every = null;
-                        }),
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: DropdownButtonFormField<int?>(
-                        key: ValueKey(('every', _before, _every)),
-                        initialValue: repeatable ? _every : null,
-                        decoration: const InputDecoration(labelText: 'Repeat', isDense: true),
-                        items: [
-                          const DropdownMenuItem(value: null, child: Text('Just once')),
-                          if (repeatable)
-                            for (final m in remindEveryChoices.where((m) => m <= _before!))
-                              DropdownMenuItem(value: m, child: Text('Every $m min')),
-                        ],
-                        onChanged: repeatable ? (v) => setState(() => _every = v) : null,
-                      ),
-                    ),
-                  ],
+                LayoutBuilder(
+                  builder: (context, c) {
+                    // Side by side when there's room; stacked on phones.
+                    final narrow = c.maxWidth < 420;
+                    final remind = DropdownButtonFormField<int?>(
+                      isExpanded: true,
+                      key: ValueKey(('before', _before)),
+                      initialValue: _before,
+                      decoration: const InputDecoration(labelText: 'Remind me', isDense: true),
+                      items: [
+                        const DropdownMenuItem(value: null, child: Text('No reminder')),
+                        for (final m in remindBeforeChoices)
+                          DropdownMenuItem(
+                            value: m,
+                            child: Text(m == 0 ? 'At start time' : '$m min before'),
+                          ),
+                      ],
+                      onChanged: (v) => setState(() {
+                        _before = v;
+                        if (v == null || v == 0 || (_every != null && _every! > v)) _every = null;
+                      }),
+                    );
+                    final repeat = DropdownButtonFormField<int?>(
+                      isExpanded: true,
+                      key: ValueKey(('every', _before, _every)),
+                      initialValue: repeatable ? _every : null,
+                      decoration: const InputDecoration(labelText: 'Repeat', isDense: true),
+                      items: [
+                        const DropdownMenuItem(value: null, child: Text('Just once')),
+                        if (repeatable)
+                          for (final m in remindEveryChoices.where((m) => m <= _before!))
+                            DropdownMenuItem(value: m, child: Text('Every $m min')),
+                      ],
+                      onChanged: repeatable ? (v) => setState(() => _every = v) : null,
+                    );
+                    return Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Padding(
+                          padding: EdgeInsets.only(top: 12),
+                          child: Icon(Icons.notifications_outlined),
+                        ),
+                        const SizedBox(width: 16),
+                        Expanded(
+                          child: narrow
+                              ? Column(children: [remind, const SizedBox(height: 8), repeat])
+                              : Row(
+                                  children: [
+                                    Expanded(child: remind),
+                                    const SizedBox(width: 12),
+                                    Expanded(child: repeat),
+                                  ],
+                                ),
+                        ),
+                      ],
+                    );
+                  },
                 ),
                 if (offsets.isNotEmpty)
                   Padding(
@@ -288,8 +390,10 @@ class _TaskFormDialogState extends ConsumerState<TaskFormDialog> {
         ? times.map(formatTime).join(', ')
         : '${times.take(2).map(formatTime).join(', ')}, …, ${formatTime(times.last)}';
     final n = times.length;
-    return 'Notification${n == 1 ? '' : 's'} at $shown${n > 1 ? ' ($n total)' : ''}. '
-        'Shown while TaskTrail is open.';
+    // Android schedules reminders with the system; desktop needs the app
+    // running (it can stay in the tray).
+    final where = Platform.isAndroid ? '' : ' Shown while TaskTrail is running.';
+    return 'Notification${n == 1 ? '' : 's'} at $shown${n > 1 ? ' ($n total)' : ''}.$where';
   }
 }
 
@@ -301,8 +405,10 @@ class _DateTimeRow extends StatelessWidget {
     required this.emptyText,
     required this.onPick,
     required this.onClear,
+    this.allDay = false,
   });
 
+  final bool allDay;
   final IconData icon;
   final String label;
   final DateTime? value;
@@ -318,13 +424,20 @@ class _DateTimeRow extends StatelessWidget {
       leading: Icon(icon),
       minLeadingWidth: 24,
       title: Text(label),
-      subtitle: Text(v == null ? emptyText : '${formatDate(v)} · ${formatTime(v)}'),
+      subtitle: Text(v == null
+          ? emptyText
+          : '${formatDate(v)} · ${allDay ? 'All day' : formatTime(v)}'),
       onTap: onPick,
       trailing: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          IconButton(tooltip: 'Change', icon: const Icon(Icons.edit_calendar_outlined), onPressed: onPick),
-          if (v != null) IconButton(tooltip: 'Clear', icon: const Icon(Icons.close), onPressed: onClear),
+          IconButton(
+            tooltip: 'Change',
+            icon: const Icon(Icons.edit_calendar_outlined),
+            onPressed: onPick,
+          ),
+          if (v != null)
+            IconButton(tooltip: 'Clear', icon: const Icon(Icons.close), onPressed: onClear),
         ],
       ),
     );

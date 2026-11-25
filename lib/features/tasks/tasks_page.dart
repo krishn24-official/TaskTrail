@@ -1,7 +1,9 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/errors.dart';
 import '../../core/format.dart';
+import '../../core/navigation.dart';
 import '../../core/widgets.dart';
 import '../../data/database.dart';
 import '../../data/providers.dart';
@@ -11,26 +13,42 @@ import 'task_detail.dart';
 import 'task_form.dart';
 
 /// Two panes on wide screens; list → detail navigation on narrow ones.
-class TasksPage extends ConsumerWidget {
+///
+/// Opening a task always goes through [selectedTaskProvider], wherever it
+/// comes from (this list, a reminder, the running bar, the calendar, a
+/// note), and this page shows it: in the detail pane, or on narrow screens
+/// as a page on top.
+class TasksPage extends ConsumerStatefulWidget {
   const TasksPage({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<TasksPage> createState() => _TasksPageState();
+}
+
+class _TasksPageState extends ConsumerState<TasksPage> {
+  /// From the last layout; decides whether a selection opens a page.
+  bool _wide = true;
+
+  @override
+  void initState() {
+    super.initState();
+    ref.listenManual(selectedTaskProvider, (_, id) {
+      if (id == null || !mounted) return;
+      revealSelection(
+        context,
+        push: !_wide,
+        page: (_) => Scaffold(appBar: AppBar(), body: TaskDetail(taskId: id)),
+      );
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
     return LayoutBuilder(builder: (context, c) {
-      final wide = c.maxWidth >= 760;
+      final wide = _wide = c.maxWidth >= 760;
       final selected = ref.watch(selectedTaskProvider);
       final list = TaskListPane(
-        onOpen: (id) {
-          ref.read(selectedTaskProvider.notifier).select(id);
-          if (!wide) {
-            Navigator.of(context).push(MaterialPageRoute(
-              builder: (_) => Scaffold(
-                appBar: AppBar(),
-                body: TaskDetail(taskId: id),
-              ),
-            ));
-          }
-        },
+        onOpen: (id) => ref.read(selectedTaskProvider.notifier).select(id),
       );
       if (!wide) return list;
       return Row(
@@ -96,8 +114,10 @@ class _TaskListPaneState extends ConsumerState<TaskListPane> {
     if (id == null || !mounted) return;
     _input.clear();
     setState(() => _showDone = false);
-    ref.read(selectedTaskProvider.notifier).select(id);
+    // Focus first: on narrow screens selecting opens the task on top, and
+    // focus must not land back in this box behind it.
     _focus.requestFocus();
+    ref.read(selectedTaskProvider.notifier).select(id);
   }
 
   @override
@@ -142,7 +162,7 @@ class _TaskListPaneState extends ConsumerState<TaskListPane> {
         Expanded(
           child: tasks.when(
             loading: () => const Center(child: CircularProgressIndicator()),
-            error: (e, _) => Center(child: Text('Could not load tasks: $e')),
+            error: (e, _) => Center(child: Text('Could not load tasks: ${describeError(e)}')),
             data: (all) {
               final visible = all
                   .where((t) => (t.status == TaskStatus.done) == _showDone)
@@ -183,7 +203,7 @@ class _TaskTile extends ConsumerWidget {
     if (done != null) {
       parts.add('Finished ${formatWhen(done)}');
     } else if (start != null) {
-      parts.add('Starts ${formatWhen(start)}');
+      parts.add(task.plannedAllDay ? 'Planned ${formatDay(start)}' : 'Starts ${formatWhen(start)}');
     }
     return parts.join(' · ');
   }

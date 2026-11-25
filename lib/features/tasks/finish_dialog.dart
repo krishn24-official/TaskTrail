@@ -50,6 +50,8 @@ class _FinishTimeDialogState extends State<FinishTimeDialog> {
     final editing = widget.task.completedAt != null;
 
     return AlertDialog(
+      // Scrolls instead of overflowing when the phone keyboard is open.
+      scrollable: true,
       title: Text(editing ? 'Change finish time' : 'When did you finish?'),
       content: SizedBox(
         width: 420,

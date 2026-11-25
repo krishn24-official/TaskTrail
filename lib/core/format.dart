@@ -23,19 +23,23 @@ String formatDate(DateTime t) => _date.format(t);
 
 DateTime startOfDay(DateTime t) => DateTime(t.year, t.month, t.day);
 
-/// "Today 3:00 PM", "Tomorrow 9:30 AM", "Mon, Nov 23 3:00 PM".
-String formatWhen(DateTime t, {DateTime? now}) {
-  final today = startOfDay(now ?? DateTime.now());
-  final day = startOfDay(t);
-  final diff = day.difference(today).inDays;
-  final d = switch (diff) {
+/// "Today", "Tomorrow", "Yesterday" or "Mon, Nov 23".
+String formatDay(DateTime t, {DateTime? now}) {
+  final diff = startOfDay(t).difference(startOfDay(now ?? DateTime.now())).inDays;
+  return switch (diff) {
     0 => 'Today',
     1 => 'Tomorrow',
     -1 => 'Yesterday',
     _ => DateFormat.MMMEd().format(t),
   };
-  return '$d ${formatTime(t)}';
 }
+
+/// "Today 3:00 PM", "Tomorrow 9:30 AM", "Mon, Nov 23 3:00 PM".
+String formatWhen(DateTime t, {DateTime? now}) => '${formatDay(t, now: now)} ${formatTime(t)}';
+
+/// 360 -> "6:00 AM" (minutes after midnight, as a local time of day).
+String formatMinuteOfDay(int minutes) =>
+    formatTime(DateTime(2000, 1, 1, minutes ~/ 60, minutes % 60));
 
 /// "Fri, Nov 20, 2026, 6:35 PM"
 String formatWhenLong(DateTime t) => '${formatDate(t)}, ${formatTime(t)}';

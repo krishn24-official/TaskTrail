@@ -6,7 +6,9 @@ plugins {
 
 android {
     namespace = "com.tasktrail.tasktrail"
-    compileSdk = flutter.compileSdkVersion
+    // flutter_local_notifications compiles against SDK 37; compiling against
+    // a newer SDK is backward compatible (minSdk/targetSdk are unchanged).
+    compileSdk = 37
     ndkVersion = flutter.ndkVersion
 
     compileOptions {

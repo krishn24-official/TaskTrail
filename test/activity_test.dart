@@ -28,7 +28,10 @@ void main() {
         closeStreamsSynchronously: true));
     probe = FakeProbe();
     now = DateTime(2026, 1, 1, 9);
-    recorder = ActivityRecorder(db: db, probe: probe, clock: () => now);
+    // These tests tick minutes apart to stand in for continuous sampling,
+    // so the sleep detection is set out of the way here.
+    recorder = ActivityRecorder(
+        db: db, probe: probe, clock: () => now, maxTickGap: const Duration(days: 1));
   });
 
   tearDown(() => db.close());
@@ -42,6 +45,48 @@ void main() {
 
   const code = ForegroundApp(appName: 'Code.exe', windowTitle: 'main.dart');
   const chrome = ForegroundApp(appName: 'chrome.exe', windowTitle: 'Docs');
+
+  group('sleep', () {
+    late ActivityRecorder real;
+    Future<void> atSec(int seconds, {ForegroundApp? app}) async {
+      now = DateTime(2026, 1, 1, 9).add(Duration(seconds: seconds));
+      probe.app = app;
+      probe.idle = Duration.zero;
+      await real.tick();
+    }
+
+    Future<Map<String, int>> minutesByApp() async {
+      final usage = summarizeUsage(
+          await db.watchUsageBetween(DateTime(2026), DateTime(2027)).first,
+          DateTime(2026),
+          DateTime(2027));
+      return {for (final u in usage) u.appName: u.total.inMinutes};
+    }
+
+    setUp(() => real = ActivityRecorder(db: db, probe: probe, clock: () => now));
+
+    test('time while the computer slept is not counted', () async {
+      // Ticks every 2 s for 10 min, then the lid closes for 8 hours.
+      for (var s = 0; s <= 600; s += 2) {
+        await atSec(s, app: code);
+      }
+      // Wakes up in the same app: the old record must not stretch over the night.
+      // Then 5 more minutes of normal 2-second ticks.
+      for (var s = 600 + 8 * 3600; s <= 600 + 8 * 3600 + 300; s += 2) {
+        await atSec(s, app: code);
+      }
+      await real.stop();
+      expect(await minutesByApp(), {'Code.exe': 15});
+    });
+
+    test('quitting right after waking does not count the sleep', () async {
+      await atSec(0, app: code);
+      await atSec(60, app: code);
+      now = DateTime(2026, 1, 1, 17);
+      await real.stop();
+      expect(await minutesByApp(), {'Code.exe': 1});
+    });
+  });
 
   test('records app switches as segments', () async {
     await at(0, app: code);

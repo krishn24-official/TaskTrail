@@ -123,6 +123,32 @@ class $TasksTable extends Tasks with TableInfo<$TasksTable, Task> {
     type: DriftSqlType.int,
     requiredDuringInsert: false,
   );
+  static const VerificationMeta _plannedAllDayMeta = const VerificationMeta(
+    'plannedAllDay',
+  );
+  @override
+  late final GeneratedColumn<bool> plannedAllDay = GeneratedColumn<bool>(
+    'planned_all_day',
+    aliasedName,
+    false,
+    type: DriftSqlType.bool,
+    requiredDuringInsert: false,
+    defaultConstraints: GeneratedColumn.constraintIsAlways(
+      'CHECK ("planned_all_day" IN (0, 1))',
+    ),
+    defaultValue: const Constant(false),
+  );
+  static const VerificationMeta _remindAtMinuteMeta = const VerificationMeta(
+    'remindAtMinute',
+  );
+  @override
+  late final GeneratedColumn<int> remindAtMinute = GeneratedColumn<int>(
+    'remind_at_minute',
+    aliasedName,
+    true,
+    type: DriftSqlType.int,
+    requiredDuringInsert: false,
+  );
   @override
   List<GeneratedColumn> get $columns => [
     id,
@@ -135,6 +161,8 @@ class $TasksTable extends Tasks with TableInfo<$TasksTable, Task> {
     plannedEnd,
     remindBefore,
     remindEvery,
+    plannedAllDay,
+    remindAtMinute,
   ];
   @override
   String get aliasedName => _alias ?? actualTableName;
@@ -216,6 +244,24 @@ class $TasksTable extends Tasks with TableInfo<$TasksTable, Task> {
         ),
       );
     }
+    if (data.containsKey('planned_all_day')) {
+      context.handle(
+        _plannedAllDayMeta,
+        plannedAllDay.isAcceptableOrUnknown(
+          data['planned_all_day']!,
+          _plannedAllDayMeta,
+        ),
+      );
+    }
+    if (data.containsKey('remind_at_minute')) {
+      context.handle(
+        _remindAtMinuteMeta,
+        remindAtMinute.isAcceptableOrUnknown(
+          data['remind_at_minute']!,
+          _remindAtMinuteMeta,
+        ),
+      );
+    }
     return context;
   }
 
@@ -267,6 +313,14 @@ class $TasksTable extends Tasks with TableInfo<$TasksTable, Task> {
         DriftSqlType.int,
         data['${effectivePrefix}remind_every'],
       ),
+      plannedAllDay: attachedDatabase.typeMapping.read(
+        DriftSqlType.bool,
+        data['${effectivePrefix}planned_all_day'],
+      )!,
+      remindAtMinute: attachedDatabase.typeMapping.read(
+        DriftSqlType.int,
+        data['${effectivePrefix}remind_at_minute'],
+      ),
     );
   }
 
@@ -299,6 +353,15 @@ class Task extends DataClass implements Insertable<Task> {
 
   /// Repeat the reminder every N minutes until the start; null = once.
   final int? remindEvery;
+
+  /// Planned for a day, with no start time. [plannedStart] is then local
+  /// midnight of that day and [plannedEnd] is null.
+  final bool plannedAllDay;
+
+  /// All-day tasks: remind at this time of day (minutes after local
+  /// midnight, e.g. 360 = 6:00 AM) on the planned day; null = no reminder.
+  /// Timed tasks use [remindBefore] instead.
+  final int? remindAtMinute;
   const Task({
     required this.id,
     required this.title,
@@ -310,6 +373,8 @@ class Task extends DataClass implements Insertable<Task> {
     this.plannedEnd,
     this.remindBefore,
     this.remindEvery,
+    required this.plannedAllDay,
+    this.remindAtMinute,
   });
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
@@ -336,6 +401,10 @@ class Task extends DataClass implements Insertable<Task> {
     if (!nullToAbsent || remindEvery != null) {
       map['remind_every'] = Variable<int>(remindEvery);
     }
+    map['planned_all_day'] = Variable<bool>(plannedAllDay);
+    if (!nullToAbsent || remindAtMinute != null) {
+      map['remind_at_minute'] = Variable<int>(remindAtMinute);
+    }
     return map;
   }
 
@@ -361,6 +430,10 @@ class Task extends DataClass implements Insertable<Task> {
       remindEvery: remindEvery == null && nullToAbsent
           ? const Value.absent()
           : Value(remindEvery),
+      plannedAllDay: Value(plannedAllDay),
+      remindAtMinute: remindAtMinute == null && nullToAbsent
+          ? const Value.absent()
+          : Value(remindAtMinute),
     );
   }
 
@@ -382,6 +455,8 @@ class Task extends DataClass implements Insertable<Task> {
       plannedEnd: serializer.fromJson<DateTime?>(json['plannedEnd']),
       remindBefore: serializer.fromJson<int?>(json['remindBefore']),
       remindEvery: serializer.fromJson<int?>(json['remindEvery']),
+      plannedAllDay: serializer.fromJson<bool>(json['plannedAllDay']),
+      remindAtMinute: serializer.fromJson<int?>(json['remindAtMinute']),
     );
   }
   @override
@@ -400,6 +475,8 @@ class Task extends DataClass implements Insertable<Task> {
       'plannedEnd': serializer.toJson<DateTime?>(plannedEnd),
       'remindBefore': serializer.toJson<int?>(remindBefore),
       'remindEvery': serializer.toJson<int?>(remindEvery),
+      'plannedAllDay': serializer.toJson<bool>(plannedAllDay),
+      'remindAtMinute': serializer.toJson<int?>(remindAtMinute),
     };
   }
 
@@ -414,6 +491,8 @@ class Task extends DataClass implements Insertable<Task> {
     Value<DateTime?> plannedEnd = const Value.absent(),
     Value<int?> remindBefore = const Value.absent(),
     Value<int?> remindEvery = const Value.absent(),
+    bool? plannedAllDay,
+    Value<int?> remindAtMinute = const Value.absent(),
   }) => Task(
     id: id ?? this.id,
     title: title ?? this.title,
@@ -425,6 +504,10 @@ class Task extends DataClass implements Insertable<Task> {
     plannedEnd: plannedEnd.present ? plannedEnd.value : this.plannedEnd,
     remindBefore: remindBefore.present ? remindBefore.value : this.remindBefore,
     remindEvery: remindEvery.present ? remindEvery.value : this.remindEvery,
+    plannedAllDay: plannedAllDay ?? this.plannedAllDay,
+    remindAtMinute: remindAtMinute.present
+        ? remindAtMinute.value
+        : this.remindAtMinute,
   );
   Task copyWithCompanion(TasksCompanion data) {
     return Task(
@@ -450,6 +533,12 @@ class Task extends DataClass implements Insertable<Task> {
       remindEvery: data.remindEvery.present
           ? data.remindEvery.value
           : this.remindEvery,
+      plannedAllDay: data.plannedAllDay.present
+          ? data.plannedAllDay.value
+          : this.plannedAllDay,
+      remindAtMinute: data.remindAtMinute.present
+          ? data.remindAtMinute.value
+          : this.remindAtMinute,
     );
   }
 
@@ -465,7 +554,9 @@ class Task extends DataClass implements Insertable<Task> {
           ..write('plannedStart: $plannedStart, ')
           ..write('plannedEnd: $plannedEnd, ')
           ..write('remindBefore: $remindBefore, ')
-          ..write('remindEvery: $remindEvery')
+          ..write('remindEvery: $remindEvery, ')
+          ..write('plannedAllDay: $plannedAllDay, ')
+          ..write('remindAtMinute: $remindAtMinute')
           ..write(')'))
         .toString();
   }
@@ -482,6 +573,8 @@ class Task extends DataClass implements Insertable<Task> {
     plannedEnd,
     remindBefore,
     remindEvery,
+    plannedAllDay,
+    remindAtMinute,
   );
   @override
   bool operator ==(Object other) =>
@@ -496,7 +589,9 @@ class Task extends DataClass implements Insertable<Task> {
           other.plannedStart == this.plannedStart &&
           other.plannedEnd == this.plannedEnd &&
           other.remindBefore == this.remindBefore &&
-          other.remindEvery == this.remindEvery);
+          other.remindEvery == this.remindEvery &&
+          other.plannedAllDay == this.plannedAllDay &&
+          other.remindAtMinute == this.remindAtMinute);
 }
 
 class TasksCompanion extends UpdateCompanion<Task> {
@@ -510,6 +605,8 @@ class TasksCompanion extends UpdateCompanion<Task> {
   final Value<DateTime?> plannedEnd;
   final Value<int?> remindBefore;
   final Value<int?> remindEvery;
+  final Value<bool> plannedAllDay;
+  final Value<int?> remindAtMinute;
   const TasksCompanion({
     this.id = const Value.absent(),
     this.title = const Value.absent(),
@@ -521,6 +618,8 @@ class TasksCompanion extends UpdateCompanion<Task> {
     this.plannedEnd = const Value.absent(),
     this.remindBefore = const Value.absent(),
     this.remindEvery = const Value.absent(),
+    this.plannedAllDay = const Value.absent(),
+    this.remindAtMinute = const Value.absent(),
   });
   TasksCompanion.insert({
     this.id = const Value.absent(),
@@ -533,6 +632,8 @@ class TasksCompanion extends UpdateCompanion<Task> {
     this.plannedEnd = const Value.absent(),
     this.remindBefore = const Value.absent(),
     this.remindEvery = const Value.absent(),
+    this.plannedAllDay = const Value.absent(),
+    this.remindAtMinute = const Value.absent(),
   }) : title = Value(title);
   static Insertable<Task> custom({
     Expression<int>? id,
@@ -545,6 +646,8 @@ class TasksCompanion extends UpdateCompanion<Task> {
     Expression<DateTime>? plannedEnd,
     Expression<int>? remindBefore,
     Expression<int>? remindEvery,
+    Expression<bool>? plannedAllDay,
+    Expression<int>? remindAtMinute,
   }) {
     return RawValuesInsertable({
       if (id != null) 'id': id,
@@ -557,6 +660,8 @@ class TasksCompanion extends UpdateCompanion<Task> {
       if (plannedEnd != null) 'planned_end': plannedEnd,
       if (remindBefore != null) 'remind_before': remindBefore,
       if (remindEvery != null) 'remind_every': remindEvery,
+      if (plannedAllDay != null) 'planned_all_day': plannedAllDay,
+      if (remindAtMinute != null) 'remind_at_minute': remindAtMinute,
     });
   }
 
@@ -571,6 +676,8 @@ class TasksCompanion extends UpdateCompanion<Task> {
     Value<DateTime?>? plannedEnd,
     Value<int?>? remindBefore,
     Value<int?>? remindEvery,
+    Value<bool>? plannedAllDay,
+    Value<int?>? remindAtMinute,
   }) {
     return TasksCompanion(
       id: id ?? this.id,
@@ -583,6 +690,8 @@ class TasksCompanion extends UpdateCompanion<Task> {
       plannedEnd: plannedEnd ?? this.plannedEnd,
       remindBefore: remindBefore ?? this.remindBefore,
       remindEvery: remindEvery ?? this.remindEvery,
+      plannedAllDay: plannedAllDay ?? this.plannedAllDay,
+      remindAtMinute: remindAtMinute ?? this.remindAtMinute,
     );
   }
 
@@ -621,6 +730,12 @@ class TasksCompanion extends UpdateCompanion<Task> {
     if (remindEvery.present) {
       map['remind_every'] = Variable<int>(remindEvery.value);
     }
+    if (plannedAllDay.present) {
+      map['planned_all_day'] = Variable<bool>(plannedAllDay.value);
+    }
+    if (remindAtMinute.present) {
+      map['remind_at_minute'] = Variable<int>(remindAtMinute.value);
+    }
     return map;
   }
 
@@ -636,7 +751,9 @@ class TasksCompanion extends UpdateCompanion<Task> {
           ..write('plannedStart: $plannedStart, ')
           ..write('plannedEnd: $plannedEnd, ')
           ..write('remindBefore: $remindBefore, ')
-          ..write('remindEvery: $remindEvery')
+          ..write('remindEvery: $remindEvery, ')
+          ..write('plannedAllDay: $plannedAllDay, ')
+          ..write('remindAtMinute: $remindAtMinute')
           ..write(')'))
         .toString();
   }
@@ -2856,6 +2973,8 @@ typedef $$TasksTableCreateCompanionBuilder = TasksCompanion Function({
   Value<DateTime?> plannedEnd,
   Value<int?> remindBefore,
   Value<int?> remindEvery,
+  Value<bool> plannedAllDay,
+  Value<int?> remindAtMinute,
 });
 typedef $$TasksTableUpdateCompanionBuilder = TasksCompanion Function({
   Value<int> id,
@@ -2868,6 +2987,8 @@ typedef $$TasksTableUpdateCompanionBuilder = TasksCompanion Function({
   Value<DateTime?> plannedEnd,
   Value<int?> remindBefore,
   Value<int?> remindEvery,
+  Value<bool> plannedAllDay,
+  Value<int?> remindAtMinute,
 });
 
 final class $$TasksTableReferences
@@ -2968,6 +3089,16 @@ class $$TasksTableFilterComposer extends Composer<_$AppDatabase, $TasksTable> {
 
   ColumnFilters<int> get remindEvery => $composableBuilder(
     column: $table.remindEvery,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<bool> get plannedAllDay => $composableBuilder(
+    column: $table.plannedAllDay,
+    builder: (column) => ColumnFilters(column),
+  );
+
+  ColumnFilters<int> get remindAtMinute => $composableBuilder(
+    column: $table.remindAtMinute,
     builder: (column) => ColumnFilters(column),
   );
 
@@ -3080,6 +3211,16 @@ class $$TasksTableOrderingComposer
     column: $table.remindEvery,
     builder: (column) => ColumnOrderings(column),
   );
+
+  ColumnOrderings<bool> get plannedAllDay => $composableBuilder(
+    column: $table.plannedAllDay,
+    builder: (column) => ColumnOrderings(column),
+  );
+
+  ColumnOrderings<int> get remindAtMinute => $composableBuilder(
+    column: $table.remindAtMinute,
+    builder: (column) => ColumnOrderings(column),
+  );
 }
 
 class $$TasksTableAnnotationComposer
@@ -3130,6 +3271,16 @@ class $$TasksTableAnnotationComposer
 
   GeneratedColumn<int> get remindEvery => $composableBuilder(
     column: $table.remindEvery,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<bool> get plannedAllDay => $composableBuilder(
+    column: $table.plannedAllDay,
+    builder: (column) => column,
+  );
+
+  GeneratedColumn<int> get remindAtMinute => $composableBuilder(
+    column: $table.remindAtMinute,
     builder: (column) => column,
   );
 
@@ -3222,6 +3373,8 @@ class $$TasksTableTableManager
                 Value<DateTime?> plannedEnd = const Value.absent(),
                 Value<int?> remindBefore = const Value.absent(),
                 Value<int?> remindEvery = const Value.absent(),
+                Value<bool> plannedAllDay = const Value.absent(),
+                Value<int?> remindAtMinute = const Value.absent(),
               }) => TasksCompanion(
                 id: id,
                 title: title,
@@ -3233,6 +3386,8 @@ class $$TasksTableTableManager
                 plannedEnd: plannedEnd,
                 remindBefore: remindBefore,
                 remindEvery: remindEvery,
+                plannedAllDay: plannedAllDay,
+                remindAtMinute: remindAtMinute,
               ),
           createCompanionCallback:
               ({
@@ -3246,6 +3401,8 @@ class $$TasksTableTableManager
                 Value<DateTime?> plannedEnd = const Value.absent(),
                 Value<int?> remindBefore = const Value.absent(),
                 Value<int?> remindEvery = const Value.absent(),
+                Value<bool> plannedAllDay = const Value.absent(),
+                Value<int?> remindAtMinute = const Value.absent(),
               }) => TasksCompanion.insert(
                 id: id,
                 title: title,
@@ -3257,6 +3414,8 @@ class $$TasksTableTableManager
                 plannedEnd: plannedEnd,
                 remindBefore: remindBefore,
                 remindEvery: remindEvery,
+                plannedAllDay: plannedAllDay,
+                remindAtMinute: remindAtMinute,
               ),
           withReferenceMapper: (p0) => p0
               .map(

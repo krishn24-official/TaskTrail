@@ -6,16 +6,42 @@ import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../../core/app_log.dart';
+import '../../core/errors.dart';
 import '../../core/format.dart';
 import '../../core/widgets.dart';
 import '../../data/data_management.dart';
 import '../../data/providers.dart';
 import '../activity/activity_providers.dart';
+import '../reminders/reminder_providers.dart';
 import '../tray/tray_controller.dart';
 
 const _backupType = XTypeGroup(label: 'TaskTrail backup', extensions: ['sqlite']);
+
+/// Phones have no "Save as" or folder dialogs here. Files are written to the
+/// app's private cache, then handed to the system share sheet, where the user
+/// picks where they go (Files on this phone, a drive, email...).
+final _isPhone = Platform.isAndroid || Platform.isIOS;
+
+/// A fresh, empty cache folder for files about to be shared. Old ones are
+/// removed first so the cache never fills up with past exports.
+Future<Directory> _shareFolder(String name) async {
+  final dir = Directory(p.join((await getTemporaryDirectory()).path, 'share', name));
+  if (await dir.exists()) await dir.delete(recursive: true);
+  await dir.create(recursive: true);
+  return dir;
+}
+
+/// Opens the share sheet for [paths]. True if the user picked a destination.
+Future<bool> _shareFiles(List<String> paths, {required String subject}) async {
+  final result = await SharePlus.instance.share(ShareParams(
+    files: [for (final f in paths) XFile(f)],
+    subject: subject,
+  ));
+  return result.status == ShareResultStatus.success;
+}
 
 /// Backup & restore, CSV export and clean-up. All local; nothing is uploaded.
 class DataPage extends ConsumerStatefulWidget {
@@ -78,22 +104,37 @@ class _DataPageState extends ConsumerState<DataPage> {
     } on UnimplementedError {
       _toast('This isn\'t supported on this device yet.', error: true);
     } catch (e) {
-      _toast('$label failed: ${e is FormatException ? e.message : e}', error: true);
+      _toast('$label failed: ${e is FormatException ? e.message : describeError(e)}', error: true);
     } finally {
       if (mounted) setState(() => _busy = null);
     }
     return null;
   }
 
+  /// Runs a file or folder picker. Some platforms (e.g. Android) don't
+  /// support every picker; say so instead of failing silently.
+  Future<T?> _pick<T>(Future<T?> Function() picker) async {
+    try {
+      return await picker();
+    } on UnimplementedError {
+      _toast("This isn't supported on this device yet.", error: true);
+    } catch (e) {
+      _toast('Could not open the file picker: ${describeError(e)}', error: true);
+    }
+    return null;
+  }
+
   String get _stamp => DateFormat('yyyy-MM-dd').format(DateTime.now());
 
-  /// Asks where to save, writes and verifies the backup. Returns its path.
+  /// Asks where to save, writes and verifies the backup. Returns its path,
+  /// or null if nothing was saved.
   Future<String?> _backup() async {
-    final loc = await getSaveLocation(
-      acceptedTypeGroups: const [_backupType],
-      suggestedName: 'TaskTrail backup $_stamp.sqlite',
-      confirmButtonText: 'Save backup',
-    );
+    if (_isPhone) return _backupViaShare();
+    final loc = await _pick(() => getSaveLocation(
+          acceptedTypeGroups: const [_backupType],
+          suggestedName: 'TaskTrail backup $_stamp.sqlite',
+          confirmButtonText: 'Save backup',
+        ));
     if (loc == null) return null;
     var path = loc.path;
     if (p.extension(path).isEmpty) path = '$path.sqlite';
@@ -105,11 +146,29 @@ class _DataPageState extends ConsumerState<DataPage> {
     });
   }
 
+  /// Phone: write and verify the backup in the cache, then let the user
+  /// choose where to keep it.
+  Future<String?> _backupViaShare() => _run<String?>('Backup', () async {
+        final dir = await _shareFolder('backup');
+        final path = p.join(dir.path, 'TaskTrail backup $_stamp.sqlite');
+        await _dm.backupTo(path);
+        final shared = await _shareFiles([path], subject: 'TaskTrail backup $_stamp');
+        if (!shared) {
+          _toast('Backup not saved: no destination was chosen.');
+          return null;
+        }
+        ref.invalidate(storageStatsProvider);
+        _toast('Backup created. Keep the file somewhere private.');
+        return path;
+      });
+
   Future<void> _restore() async {
-    final file = await openFile(
-      acceptedTypeGroups: const [_backupType],
-      confirmButtonText: 'Restore',
-    );
+    // Android's picker can't filter by ".sqlite", so any file is offered and
+    // restoreFrom checks that it really is a TaskTrail backup.
+    final file = await _pick(() => openFile(
+          acceptedTypeGroups: _isPhone ? const [] : const [_backupType],
+          confirmButtonText: 'Restore',
+        ));
     if (file == null || !mounted) return;
     final ok = await showDialog<bool>(
       context: context,
@@ -117,7 +176,7 @@ class _DataPageState extends ConsumerState<DataPage> {
         title: const Text('Restore this backup?'),
         content: Text(
             'All current tasks, sessions, notes and activity will be replaced with the contents '
-            'of "${p.basename(file.path)}".\n\nA copy of your current data is saved first, '
+            'of "${file.name}".\n\nA copy of your current data is saved first, '
             'so you can undo this by restoring that copy.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(c, false), child: const Text('Cancel')),
@@ -138,8 +197,16 @@ class _DataPageState extends ConsumerState<DataPage> {
       final recorder = ref.read(activityRecorderProvider);
       final wasRunning = recorder?.isRunning ?? false;
       await recorder?.stop();
+      // On a phone the picked file is a document reference, not a plain
+      // path, so copy it into the cache first.
+      var source = file.path;
+      if (_isPhone) {
+        final copy = File(p.join((await _shareFolder('restore')).path, 'backup.sqlite'));
+        await copy.writeAsBytes(await file.readAsBytes(), flush: true);
+        source = copy.path;
+      }
       try {
-        await _dm.restoreFrom(file.path, safetyCopyPath: safety);
+        await _dm.restoreFrom(source, safetyCopyPath: safety);
       } finally {
         if (wasRunning) recorder?.start();
       }
@@ -151,7 +218,9 @@ class _DataPageState extends ConsumerState<DataPage> {
   }
 
   Future<void> _exportCsv() async {
-    final dir = await getDirectoryPath(confirmButtonText: 'Export here');
+    final dir = _isPhone
+        ? (await _shareFolder('export')).path
+        : await _pick(() => getDirectoryPath(confirmButtonText: 'Export here'));
     if (dir == null) return;
     await _run('Export', () async {
       final r = await _dm.export(dir,
@@ -159,7 +228,17 @@ class _DataPageState extends ConsumerState<DataPage> {
           includeWindowTitles: _includeTitles,
           includeRawTables: _rawTables,
           includeMyNotes: _myNotes);
-      _toast('Exported ${r.files.length} files to ${r.folder}');
+      if (_isPhone) {
+        final shared = await _shareFiles(
+          [for (final f in r.files) p.join(r.folder, f)],
+          subject: 'TaskTrail export $_stamp',
+        );
+        _toast(shared
+            ? 'Exported ${r.files.length} files.'
+            : 'Export not saved: no destination was chosen.');
+      } else {
+        _toast('Exported ${r.files.length} files to ${r.folder}');
+      }
     });
   }
 
@@ -475,6 +554,7 @@ class _DataPageState extends ConsumerState<DataPage> {
                 ),
               ),
             ],
+            if (Platform.isAndroid) const _ExactRemindersTile(),
             const SectionHeader('Diagnostics'),
             ListTile(
               leading: const Icon(Icons.description_outlined),
@@ -516,6 +596,74 @@ class _DataPageState extends ConsumerState<DataPage> {
               ),
             ),
           ),
+      ],
+    );
+  }
+}
+
+/// Android: reminders arrive at the exact minute only if the user allows
+/// "Alarms & reminders" for TaskTrail; otherwise Android may delay them a
+/// little to save battery.
+class _ExactRemindersTile extends ConsumerStatefulWidget {
+  const _ExactRemindersTile();
+
+  @override
+  ConsumerState<_ExactRemindersTile> createState() => _ExactRemindersTileState();
+}
+
+class _ExactRemindersTileState extends ConsumerState<_ExactRemindersTile>
+    with WidgetsBindingObserver {
+  bool? _exact;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _check();
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  // Re-check when the user comes back from the system settings page.
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _check();
+  }
+
+  Future<void> _check() async {
+    final exact = await ref.read(localNotifierProvider).canUseExactTimes();
+    if (!mounted) return;
+    final changed = _exact != null && _exact != exact;
+    setState(() => _exact = exact);
+    // Re-schedule with the new precision.
+    if (changed) ref.invalidate(reminderServiceProvider);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final exact = _exact;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        const SectionHeader('Reminders'),
+        ListTile(
+          leading: Icon(exact == true ? Icons.alarm_on : Icons.alarm),
+          title: const Text('Exact reminder times'),
+          subtitle: Text(exact == true
+              ? 'On. Reminders arrive at the planned minute, even when TaskTrail is closed.'
+              : 'Off. Reminders still arrive when TaskTrail is closed, but Android may delay '
+                  'them by a few minutes to save battery.'),
+          trailing: exact == false
+              ? TextButton(
+                  onPressed: () => ref.read(localNotifierProvider).requestExactTimes(),
+                  child: const Text('Allow'),
+                )
+              : null,
+        ),
       ],
     );
   }

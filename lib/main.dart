@@ -187,6 +187,7 @@ class _HomeShellState extends ConsumerState<HomeShell> {
   Widget build(BuildContext context) {
     // Keeps the activity recorder alive for the whole app.
     ref.watch(activityRecorderProvider);
+    ref.watch(androidUsageImporterProvider);
     ref.watch(reminderServiceProvider);
     ref.watch(trayControllerProvider)?.askCloseAction = _askCloseAction;
     // Opening a task (e.g. from a reminder) shows the Tasks tab.

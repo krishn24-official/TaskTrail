@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -63,9 +64,14 @@ class _ActivityPageState extends ConsumerState<ActivityPage> {
     final total = usage.fold(Duration.zero, (sum, u) => sum + u.total);
     final supported = ref.watch(trackingSupportedProvider);
     final enabled = ref.watch(trackingEnabledProvider).value ?? false;
+    // Android: usage can only be read once the user allows Usage access.
+    final needsAccess =
+        Platform.isAndroid && enabled && ref.watch(usageAccessProvider).value == false;
 
-    return ListView(
+    final list = ListView(
       padding: const EdgeInsets.only(bottom: 32),
+      // Pull-to-refresh needs the list to be scrollable even when short.
+      physics: const AlwaysScrollableScrollPhysics(),
       children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
@@ -92,17 +98,57 @@ class _ActivityPageState extends ConsumerState<ActivityPage> {
             title: const Text('Record app activity'),
             subtitle: Text(!supported
                 ? 'Not supported on this platform yet.'
-                : 'Saved only on this device. Idle time (2+ min without input) is skipped.'),
+                : Platform.isAndroid
+                    ? "Saved only on this phone. Uses Android's own usage record: app names "
+                        'only, time with the screen off is skipped.'
+                    : 'Saved only on this device. Idle time (2+ min without input) is skipped.'),
             value: supported && enabled,
             onChanged: supported
                 ? (v) => ref.read(trackingEnabledProvider.notifier).set(v)
                 : null,
           ),
         ),
+        if (needsAccess)
+          Card.filled(
+            margin: const EdgeInsets.fromLTRB(16, 12, 16, 0),
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('Allow usage access', style: theme.textTheme.titleMedium),
+                  const SizedBox(height: 6),
+                  const Text(
+                      'To show time per app, Android needs your permission. The button opens '
+                      "TaskTrail's switch in Settings → Usage access: turn on 'Permit usage "
+                      "access', then come back. The data is read and kept on this phone only."),
+                  const SizedBox(height: 12),
+                  FilledButton.icon(
+                    onPressed: () => ref.read(androidUsageProvider).openSettings(),
+                    icon: const Icon(Icons.open_in_new),
+                    label: const Text('Open Usage access settings'),
+                  ),
+                ],
+              ),
+            ),
+          ),
         SectionHeader('Active time', trailing: Text(formatShort(total),
             style: theme.textTheme.titleMedium)),
-        UsageList(summaries: usage, emptyText: 'No activity recorded for this day.'),
+        UsageList(
+          summaries: usage,
+          emptyText: Platform.isAndroid && !needsAccess && enabled
+              ? 'No activity recorded for this day. Pull down to refresh.'
+              : 'No activity recorded for this day.',
+        ),
       ],
+    );
+    if (!Platform.isAndroid) return list;
+    return RefreshIndicator(
+      onRefresh: () async {
+        ref.invalidate(usageAccessProvider);
+        await ref.read(androidUsageImporterProvider)?.importNow();
+      },
+      child: list,
     );
   }
 }

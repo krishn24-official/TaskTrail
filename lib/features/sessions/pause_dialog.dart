@@ -41,6 +41,8 @@ class _PauseReasonDialogState extends State<PauseReasonDialog> {
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
+      // Scrolls instead of overflowing when the phone keyboard is open.
+      scrollable: true,
       title: const Text('Timer paused'),
       content: SizedBox(
         width: 420,

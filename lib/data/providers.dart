@@ -88,18 +88,29 @@ final userNotesForTaskProvider = StreamProvider.autoDispose.family<List<UserNote
   (ref, taskId) => ref.watch(databaseProvider).watchUserNotesForTask(taskId),
 );
 
+/// The note to show. Selecting is a command ("open this note"), so selecting
+/// the already-selected note notifies again, e.g. to bring its tab forward.
 class SelectedNote extends Notifier<int?> {
   @override
   int? build() => null;
+
+  @override
+  bool updateShouldNotify(int? previous, int? next) => true;
 
   void select(int? id) => state = id;
 }
 
 final selectedNoteProvider = NotifierProvider<SelectedNote, int?>(SelectedNote.new);
 
+/// The task to show. Like [SelectedNote], re-selecting the same task still
+/// notifies: clicking a reminder for the open task must bring the window
+/// back from the tray.
 class SelectedTask extends Notifier<int?> {
   @override
   int? build() => null;
+
+  @override
+  bool updateShouldNotify(int? previous, int? next) => true;
 
   void select(int? id) => state = id;
 }

@@ -3,8 +3,10 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
+import '../../core/errors.dart';
 import '../../core/format.dart';
 import '../../core/links.dart';
+import '../../core/navigation.dart';
 import '../../core/widgets.dart';
 import '../../data/database.dart';
 import '../../data/providers.dart';
@@ -55,23 +57,41 @@ Future<bool> unlockVault(BuildContext context, WidgetRef ref) async {
 }
 
 /// List + editor on wide screens; list → editor on narrow ones.
-class NotesPage extends ConsumerWidget {
+///
+/// Opening a note always goes through [selectedNoteProvider], wherever it
+/// comes from (this list, a task's linked notes, a shortcut), and this page
+/// shows it: in the editor pane, or on narrow screens as a page on top.
+class NotesPage extends ConsumerStatefulWidget {
   const NotesPage({super.key});
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<NotesPage> createState() => _NotesPageState();
+}
+
+class _NotesPageState extends ConsumerState<NotesPage> {
+  /// From the last layout; decides whether a selection opens a page.
+  bool _wide = true;
+
+  @override
+  void initState() {
+    super.initState();
+    ref.listenManual(selectedNoteProvider, (_, id) {
+      if (id == null || !mounted) return;
+      revealSelection(
+        context,
+        push: !_wide,
+        page: (_) => Scaffold(appBar: AppBar(), body: NoteEditor(noteId: id)),
+      );
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
     return LayoutBuilder(builder: (context, c) {
-      final wide = c.maxWidth >= 760;
+      final wide = _wide = c.maxWidth >= 760;
       final selected = ref.watch(selectedNoteProvider);
       final list = _NoteListPane(
-        onOpen: (id) {
-          ref.read(selectedNoteProvider.notifier).select(id);
-          if (!wide) {
-            Navigator.of(context).push(MaterialPageRoute(
-              builder: (_) => Scaffold(appBar: AppBar(), body: NoteEditor(noteId: id)),
-            ));
-          }
-        },
+        onOpen: (id) => ref.read(selectedNoteProvider.notifier).select(id),
       );
       if (!wide) return list;
       return Row(
@@ -178,9 +198,8 @@ class _NoteListPaneState extends ConsumerState<_NoteListPane> {
                       onPressed: () async {
                         setState(() => _filter = null);
                         if (k == NoteKind.password && !await unlockVault(context, ref)) return;
+                        // Selecting it opens it (see NotesPage).
                         await createNote(ref, k);
-                        final id = ref.read(selectedNoteProvider);
-                        if (id != null) widget.onOpen(id);
                       },
                       child: Text(noteKindLabel(k)),
                     ),
@@ -215,7 +234,7 @@ class _NoteListPaneState extends ConsumerState<_NoteListPane> {
         Expanded(
           child: notes.when(
             loading: () => const Center(child: CircularProgressIndicator()),
-            error: (e, _) => Center(child: Text('Could not load notes: $e')),
+            error: (e, _) => Center(child: Text('Could not load notes: ${describeError(e)}')),
             data: (all) {
               final visible = all.where((n) => _matches(n, q)).toList();
               if (visible.isEmpty) {
@@ -327,9 +346,19 @@ class _NoteEditorState extends ConsumerState<NoteEditor> {
 
   List<TextEditingController> get _controllers => [_title, _body, _url, _username, _secret];
 
+  /// Kept for [dispose], where `ref` can no longer be used.
+  late final AppDatabase _db;
+
+  /// The note as it was when editing started.
+  UserNote? _original;
+
+  /// True while [_save] is writing.
+  bool _saving = false;
+
   @override
   void initState() {
     super.initState();
+    _db = ref.read(databaseProvider);
     // Typing counts as activity, so password notes don't lock mid-edit.
     for (final c in _controllers) {
       c.addListener(_onTyping);
@@ -357,13 +386,53 @@ class _NoteEditorState extends ConsumerState<NoteEditor> {
 
   @override
   void dispose() {
+    _keepUnsavedEdits();
     for (final c in _controllers) {
       c.dispose();
     }
     super.dispose();
   }
 
+  /// The editor is closing while still in edit mode: another note was
+  /// opened, a new one created, or Back pressed on a phone. Save what was
+  /// typed rather than lose it; drop a new note that was left empty.
+  void _keepUnsavedEdits() {
+    final n = _original;
+    // A save already on its way (Save clicked, or the vault locking) has
+    // the same text; writing it twice would only bump the edit time again.
+    if (!_editing || _saving || n == null) return;
+    final empty = [_title, _body, _url, _username].every((c) => c.text.trim().isEmpty) &&
+        _secret.text.isEmpty;
+    final Future<void> job;
+    if (empty && _isBlank(n)) {
+      job = _db.deleteUserNote(n.id);
+    } else if (_changed(n)) {
+      job = _db.updateUserNote(n.id, _fields());
+    } else {
+      return;
+    }
+    job.catchError((Object e) => debugPrint('Could not keep note edits: ${describeError(e)}'));
+  }
+
+  bool _changed(UserNote n) =>
+      _title.text.trim() != n.title ||
+      _body.text.trimRight() != n.body ||
+      _url.text.trim() != n.url ||
+      _username.text.trim() != n.username ||
+      _secret.text != n.secret ||
+      _taskId != n.taskId;
+
+  UserNotesCompanion _fields() => UserNotesCompanion(
+        title: Value(_title.text.trim()),
+        body: Value(_body.text.trimRight()),
+        url: Value(_url.text.trim()),
+        username: Value(_username.text.trim()),
+        secret: Value(_secret.text),
+        taskId: Value(_taskId),
+      );
+
   void _startEditing(UserNote n) {
+    _original = n;
     _title.text = n.title;
     _body.text = n.body;
     _url.text = n.url;
@@ -380,22 +449,15 @@ class _NoteEditorState extends ConsumerState<NoteEditor> {
       setState(() => _urlError = 'Enter a web address, e.g. example.com');
       return;
     }
+    _saving = true;
     try {
-      await ref.read(databaseProvider).updateUserNote(
-            n.id,
-            UserNotesCompanion(
-              title: Value(_title.text.trim()),
-              body: Value(_body.text.trimRight()),
-              url: Value(url),
-              username: Value(_username.text.trim()),
-              secret: Value(_secret.text),
-              taskId: Value(_taskId),
-            ),
-          );
+      await ref.read(databaseProvider).updateUserNote(n.id, _fields());
     } catch (e) {
-      _toast('Could not save the note: $e');
+      _saving = false;
+      _toast('Could not save the note: ${describeError(e)}');
       return;
     }
+    _saving = false;
     if (mounted) setState(() => _editing = false);
   }
 
@@ -415,6 +477,7 @@ class _NoteEditorState extends ConsumerState<NoteEditor> {
           message: '"${n.title.isEmpty ? 'Untitled' : n.title}" will be permanently deleted.');
       if (!ok) return;
     }
+    _editing = false; // nothing to keep when the editor closes
     ref.read(selectedNoteProvider.notifier).select(null);
     await ref.read(databaseProvider).deleteUserNote(n.id);
     if (mounted && Navigator.of(context).canPop()) Navigator.of(context).pop();
