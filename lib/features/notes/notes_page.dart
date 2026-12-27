@@ -8,6 +8,7 @@ import '../../core/format.dart';
 import '../../core/links.dart';
 import '../../core/navigation.dart';
 import '../../core/widgets.dart';
+import '../../core/shortcuts.dart';
 import '../../data/database.dart';
 import '../../data/providers.dart';
 import 'vault.dart';
@@ -186,10 +187,13 @@ class _NoteListPaneState extends ConsumerState<_NoteListPane> {
               ),
               const SizedBox(width: 8),
               MenuAnchor(
-                builder: (context, controller, _) => FilledButton.icon(
-                  onPressed: () => controller.isOpen ? controller.close() : controller.open(),
-                  icon: const Icon(Icons.add),
-                  label: const Text('New'),
+                builder: (context, controller, _) => Tooltip(
+                  message: hasKeyboard ? 'New note ($shortcutMod+N)' : 'New note',
+                  child: FilledButton.icon(
+                    onPressed: () => controller.isOpen ? controller.close() : controller.open(),
+                    icon: const Icon(Icons.add),
+                    label: const Text('New'),
+                  ),
                 ),
                 menuChildren: [
                   for (final k in NoteKind.values)

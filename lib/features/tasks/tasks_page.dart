@@ -5,6 +5,7 @@ import '../../core/errors.dart';
 import '../../core/format.dart';
 import '../../core/navigation.dart';
 import '../../core/widgets.dart';
+import '../../core/shortcuts.dart';
 import '../../data/database.dart';
 import '../../data/providers.dart';
 import '../sessions/pause_dialog.dart';
@@ -252,7 +253,7 @@ class _TaskTile extends ConsumerWidget {
       trailing: done
           ? null
           : IconButton(
-              tooltip: r != null ? 'Pause timer' : 'Start timer',
+              tooltip: timerTooltip(running: r != null),
               icon: Icon(r != null ? Icons.pause_circle : Icons.play_circle_outline,
                   color: r != null ? scheme.error : scheme.primary),
               onPressed: () =>

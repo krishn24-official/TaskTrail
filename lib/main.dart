@@ -1,10 +1,8 @@
-import 'dart:io';
-
-import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import 'core/app_log.dart';
+import 'core/shortcuts.dart';
 import 'core/widgets.dart';
 import 'data/database.dart';
 import 'data/providers.dart';
@@ -25,13 +23,6 @@ Future<void> main() async {
   await AppLog.init();
   runApp(const ProviderScope(child: TaskTrailApp()));
 }
-
-/// Ctrl on Windows/Linux, Cmd on macOS.
-SingleActivator _shortcut(LogicalKeyboardKey key, {bool shift = false}) => Platform.isMacOS
-    ? SingleActivator(key, meta: true, shift: shift)
-    : SingleActivator(key, control: true, shift: shift);
-
-final _mod = Platform.isMacOS ? 'Cmd' : 'Ctrl';
 
 class TaskTrailApp extends StatelessWidget {
   const TaskTrailApp({super.key});
@@ -127,21 +118,21 @@ class _HomeShellState extends ConsumerState<HomeShell> {
     if (id != null) ref.read(selectedTaskProvider.notifier).select(id);
   }
 
+  static const _notesTab = 1;
+
+  /// Ctrl+N makes what the current tab is about: a note on Notes, else a task.
+  void _newForTab() => _tab == _notesTab ? createNote(ref, NoteKind.text) : _newTask();
+
   void _showShortcuts() => showDialog<void>(
         context: context,
         builder: (c) => AlertDialog(
           title: const Text('Keyboard shortcuts'),
           content: SizedBox(
-            width: 360,
+            width: 440,
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                for (final (keys, action) in [
-                  ('$_mod+N', 'New task'),
-                  ('$_mod+Shift+N', 'New note'),
-                  ('$_mod+1 … $_mod+5', 'Switch tab'),
-                  ('$_mod+/', 'Show this list'),
-                ])
+                for (final (keys, action) in shortcutList())
                   ListTile(
                     dense: true,
                     contentPadding: EdgeInsets.zero,
@@ -155,33 +146,11 @@ class _HomeShellState extends ConsumerState<HomeShell> {
         ),
       );
 
-  Map<ShortcutActivator, VoidCallback> get _shortcuts => {
-        _shortcut(LogicalKeyboardKey.keyN): _newTask,
-        _shortcut(LogicalKeyboardKey.keyN, shift: true): () => createNote(ref, NoteKind.text),
-        _shortcut(LogicalKeyboardKey.slash): _showShortcuts,
-        for (final (i, key) in [
-          LogicalKeyboardKey.digit1,
-          LogicalKeyboardKey.digit2,
-          LogicalKeyboardKey.digit3,
-          LogicalKeyboardKey.digit4,
-          LogicalKeyboardKey.digit5,
-        ].indexed)
-          _shortcut(key): () => _selectTab(i),
-      };
-
   void _selectTab(int i) {
     // Storage figures are read on demand, so refresh them on arrival.
     if (i == _dataTab) ref.invalidate(storageStatsProvider);
     setState(() => _tab = i);
   }
-
-  static const _destinations = [
-    (icon: Icons.checklist_outlined, selected: Icons.checklist, label: 'Tasks'),
-    (icon: Icons.sticky_note_2_outlined, selected: Icons.sticky_note_2, label: 'Notes'),
-    (icon: Icons.calendar_month_outlined, selected: Icons.calendar_month, label: 'Calendar'),
-    (icon: Icons.insights_outlined, selected: Icons.insights, label: 'Activity'),
-    (icon: Icons.storage_outlined, selected: Icons.storage, label: 'Data'),
-  ];
 
   @override
   Widget build(BuildContext context) {
@@ -222,13 +191,23 @@ class _HomeShellState extends ConsumerState<HomeShell> {
                             onDestinationSelected: _selectTab,
                             labelType: NavigationRailLabelType.all,
                             destinations: [
-                              for (final d in _destinations)
+                              for (final d in appTabs)
                                 NavigationRailDestination(
                                   icon: Icon(d.icon),
                                   selectedIcon: Icon(d.selected),
-                                  label: Text(d.label),
+                                  label: TabLabel(d.label),
                                 ),
                             ],
+                            trailing: hasKeyboard
+                                ? Padding(
+                                    padding: const EdgeInsets.only(top: 8),
+                                    child: IconButton(
+                                      tooltip: 'Keyboard shortcuts (?)',
+                                      icon: const Icon(Icons.keyboard_outlined),
+                                      onPressed: _showShortcuts,
+                                    ),
+                                  )
+                                : null,
                           ),
                           const VerticalDivider(width: 1),
                           Expanded(child: body),
@@ -246,16 +225,20 @@ class _HomeShellState extends ConsumerState<HomeShell> {
                 selectedIndex: _tab,
                 onDestinationSelected: _selectTab,
                 destinations: [
-                  for (final d in _destinations)
+                  for (final d in appTabs)
                     NavigationDestination(
                         icon: Icon(d.icon), selectedIcon: Icon(d.selected), label: d.label),
                 ],
               ),
       );
       // Shortcuts work anywhere in the main window (not inside dialogs).
-      return CallbackShortcuts(
-        bindings: _shortcuts,
-        child: Focus(autofocus: true, child: scaffold),
+      return AppShortcuts(
+        onNew: _newForTab,
+        onNewNote: () => createNote(ref, NoteKind.text),
+        onToggleTimer: () => toggleTimer(context, ref),
+        onShowShortcuts: _showShortcuts,
+        onSelectTab: _selectTab,
+        child: scaffold,
       );
     });
   }
@@ -294,10 +277,13 @@ class _RunningBar extends ConsumerWidget {
                       fontWeight: FontWeight.w600,
                       fontFeatures: const [FontFeature.tabularFigures()])),
               const SizedBox(width: 8),
-              TextButton.icon(
-                onPressed: () => pauseSession(context, ref, running),
-                icon: const Icon(Icons.pause),
-                label: const Text('Pause'),
+              Tooltip(
+                message: hasKeyboard ? 'Pause timer (Space)' : 'Pause timer',
+                child: TextButton.icon(
+                  onPressed: () => pauseSession(context, ref, running),
+                  icon: const Icon(Icons.pause),
+                  label: const Text('Pause'),
+                ),
               ),
             ],
           ),

@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 
 import '../../core/format.dart';
 import '../../core/widgets.dart';
+import '../../core/shortcuts.dart';
 import '../../data/database.dart';
 import '../../data/providers.dart';
 import '../../core/links.dart';
@@ -226,23 +227,26 @@ class _TimerCard extends ConsumerWidget {
               ),
             ),
             if (!done)
-              r != null
-                  ? FilledButton.icon(
-                      style: FilledButton.styleFrom(
-                          backgroundColor: theme.colorScheme.error,
-                          foregroundColor: theme.colorScheme.onError,
-                          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 18)),
-                      onPressed: () => pauseSession(context, ref, r),
-                      icon: const Icon(Icons.pause),
-                      label: const Text('Pause'),
-                    )
-                  : FilledButton.icon(
-                      style: FilledButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 18)),
-                      onPressed: () => db.startSession(task.id),
-                      icon: const Icon(Icons.play_arrow),
-                      label: Text(total == Duration.zero ? 'Start' : 'Resume'),
-                    ),
+              Tooltip(
+                message: timerTooltip(running: r != null),
+                child: r != null
+                    ? FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                            backgroundColor: theme.colorScheme.error,
+                            foregroundColor: theme.colorScheme.onError,
+                            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 18)),
+                        onPressed: () => pauseSession(context, ref, r),
+                        icon: const Icon(Icons.pause),
+                        label: const Text('Pause'),
+                      )
+                    : FilledButton.icon(
+                        style: FilledButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 18)),
+                        onPressed: () => db.startSession(task.id),
+                        icon: const Icon(Icons.play_arrow),
+                        label: Text(total == Duration.zero ? 'Start' : 'Resume'),
+                      ),
+              ),
           ],
         ),
       ),
